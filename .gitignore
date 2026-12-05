@@ -23,3 +23,10 @@ lock
 *.sln
 *.sw?
 autoPush.js
+
+# Local Markdown View configuration, secrets, and writing assistant state
+**/.md/config.json
+**/.md/config-*.tmp
+**/.md/signing-key
+**/.md/data/
+**/.md/agent-workspace/

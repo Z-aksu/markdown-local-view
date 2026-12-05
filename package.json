@@ -3,21 +3,59 @@
   "version": "1.0.0",
   "description": "A CLI tool to view Markdown files in a directory tree structure",
   "main": "src/server.js",
-  "bin": { "md-view": "./bin/doc-server.js" },
+  "bin": {
+    "md-view": "./bin/doc-server.js"
+  },
   "scripts": {
     "start": "node bin/doc-server.js",
-    "test": "node --test"
+    "test": "node --test --test-concurrency=1",
+    "benchmark": "node scripts/benchmark.js",
+    "dev": "vite",
+    "build": "vite build",
+    "prestart": "npm run build",
+    "pretest": "npm run build",
+    "prepack": "npm run build",
+    "prebenchmark": "npm run build"
   },
-  "files": ["bin", "src", "public"],
-  "keywords": ["markdown", "cli", "server", "documentation", "viewer"],
+  "files": [
+    "bin",
+    "src",
+    "dist"
+  ],
+  "keywords": [
+    "markdown",
+    "cli",
+    "server",
+    "documentation",
+    "viewer"
+  ],
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@openai/codex": "0.172.0",
+    "@openai/codex-sdk": "0.172.0",
     "commander": "^13.0.0",
+    "diff": "9.0.0",
     "express": "^4.21.2",
-    "katex": "^0.18.7",
-    "marked": "^15.0.0",
+    "marked": "^18.3.0",
     "mime-types": "^2.1.35",
-    "open": "^8.4.2"
+    "open": "^8.4.2",
+    "proper-lockfile": "4.1.2",
+    "sql.js": "1.17.0"
+  },
+  "devDependencies": {
+    "@dnd-kit/abstract": "^0.5.3",
+    "@dnd-kit/dom": "^0.5.3",
+    "@dnd-kit/react": "^0.5.3",
+    "@vitejs/plugin-react": "^6.3.0",
+    "antd": "^6.7.2",
+    "katex": "^0.18.10",
+    "playwright": "1.64.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.3.8"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

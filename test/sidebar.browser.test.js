@@ -3,10 +3,9 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { createApp } = require('../src/server');
 
-let chromium;
-try { ({ chromium } = require('playwright')); } catch (_) { /* optional browser tests */ }
+const { chromium } = require('playwright');
 
-test('sidebar layout before the application script loads', { skip: !chromium && 'Install Playwright to run browser regression tests' }, async t => {
+test('sidebar layout before the application script loads', async t => {
     const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
     const server = createApp(path.join(__dirname, '../test_docs')).listen(0, '127.0.0.1');
     await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
@@ -35,7 +34,7 @@ test('sidebar layout before the application script loads', { skip: !chromium && 
         let release;
         const gate = new Promise(resolve => { release = resolve; });
         const blockScript = async route => { await gate; await route.continue(); };
-        await page.route('**/script.js', blockScript);
+        await page.route('**/_viewer/index-*.js', blockScript);
         try {
             if (reload) await page.reload({ waitUntil: 'commit' });
             else await page.goto(url, { waitUntil: 'commit' });
@@ -47,7 +46,7 @@ test('sidebar layout before the application script loads', { skip: !chromium && 
                     const sidebar = document.getElementById('sidebar');
                     const bounds = sidebar.getBoundingClientRect();
                     samples.push({
-                        collapsed: document.querySelector('.container').classList.contains('sidebar-collapsed'),
+                        collapsed: document.documentElement.dataset.sidebar === 'collapsed',
                         width: bounds.width, right: bounds.right, animations: sidebar.getAnimations().length,
                         readyState: document.readyState
                     });
@@ -55,7 +54,7 @@ test('sidebar layout before the application script loads', { skip: !chromium && 
                 return samples;
             });
             for (const frame of frames) {
-                assert.equal(frame.readyState, 'loading', 'the main application has not initialized yet');
+                assert.notEqual(frame.readyState, 'complete', 'the main application has not initialized yet');
                 assert.equal(frame.collapsed, collapsed);
                 assert.equal(frame.animations, 0, 'restoring layout must not play a transition');
                 if (collapsed) assert.ok(mobile ? frame.right <= 0 : frame.width === 0, 'the sidebar is already off screen');
@@ -65,7 +64,9 @@ test('sidebar layout before the application script loads', { skip: !chromium && 
             release();
         }
         await page.waitForLoadState('domcontentloaded');
-        await page.unroute('**/script.js', blockScript);
+        await page.unroute('**/_viewer/index-*.js', blockScript);
+        await page.locator('#sidebar-toggle').waitFor({ state: 'attached' });
+        assert.equal(await page.locator('.container').evaluate(node => node.classList.contains('sidebar-collapsed')), collapsed);
         assert.equal(await page.locator('#sidebar-toggle').getAttribute('aria-expanded'), String(!collapsed));
         assert.equal(await page.locator('#sidebar').evaluate(sidebar => sidebar.getAnimations().length), 0);
     };

@@ -5,11 +5,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { createApp } = require('../src/server');
 
-let chromium;
-try { ({ chromium } = require('playwright')); } catch (_) { /* optional browser tests */ }
+const { chromium } = require('playwright');
 
-test('image-heavy document retains scroll position across repeated refreshes',
-    { skip: !chromium && 'Install Playwright to run browser regression tests' }, async t => {
+test('image-heavy document retains scroll position across repeated refreshes', async t => {
         const root = await fs.mkdtemp(path.join(os.tmpdir(), 'markdown-view-scroll-'));
         const documentPath = 'notes/images.md';
         const storageKey = 'markdown-view.tabs.v1';

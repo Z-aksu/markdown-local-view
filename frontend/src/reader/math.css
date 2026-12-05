@@ -1,0 +1,24 @@
+/* KaTeX glyphs can extend a few pixels outside their layout box, especially
+   radicals and integrals. Allow for this without expanding the line or
+   introducing a pair of scrollbars on an otherwise short formula. */
+.md-math[data-display="false"] {
+    display: inline-block;
+    box-sizing: border-box;
+    max-inline-size: 100%;
+    vertical-align: middle;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: .35em .25em;
+    margin: -.35em -.25em;
+}
+
+span.md-math[data-display="true"] { display: block; }
+.md-math .katex-display {
+    box-sizing: border-box;
+    max-inline-size: 100%;
+    padding: .35em .25em;
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+.md-math .katex-display > .katex { width: max-content; margin: 0 auto; }
+.md-math .katex { font-size: 1.05em; }

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-viewer-language>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f7f9fc">
+  <title>Markdown Viewer</title>
+  <script id="viewer-messages" type="application/json">null</script>
+  <script>
+    // Set the startup layout before the fallback shell can paint.
+    (() => {
+      if (/^\/share\/?$/i.test(location.pathname)) {
+        document.documentElement.dataset.viewerMode = 'share';
+        return;
+      }
+      const mobile = matchMedia('(max-width: 768px), (max-height: 768px) and (pointer: coarse)').matches;
+      let collapsed = mobile;
+      try { collapsed ||= localStorage.getItem('markdown-view.sidebar-collapsed.v1') === 'true'; } catch (_) {}
+      document.documentElement.dataset.sidebar = collapsed ? 'collapsed' : 'expanded';
+    })();
+  </script>
+</head>
+<body>
+  <div id="root"><div class="container startup-shell" aria-hidden="true"><aside id="sidebar" class="sidebar"></aside><main class="content"></main></div></div>
+  <script type="module" src="/src/main.jsx"></script>
+</body>
+</html>

@@ -4,7 +4,7 @@ const fs = require('node:fs').promises;
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const { createApp, renderMarkdown, protectMath } = require('../src/server');
+const { createApp, renderMarkdown } = require('../src/server');
 
 async function makeFixture() {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'markdown-view-'));
@@ -54,13 +54,6 @@ function request(server, requestPath) {
     });
 }
 
-test('protectMath protects explicit math and leaves code fences untouched', () => {
-    const protectedValue = protectMath('Math $x_i$\n\n```js\nconst s = "$not-math$";\n```');
-    assert.equal(protectedValue.tokens.length, 1);
-    assert.match(protectedValue.source, /mdview-math-0/);
-    assert.match(protectedValue.source, /\$not-math\$/);
-});
-
 test('renderMarkdown supports GFM, math, safe links, and heading ids', () => {
     const html = renderMarkdown([
         '# Hello world',
@@ -100,7 +93,7 @@ test('HTTP app serves tree/content/assets and rejects traversal', async t => {
     const content = await request(server, '/api/content?path=docs%2Fcomplex.md');
     assert.equal(content.status, 200);
     const parsed = JSON.parse(content.body);
-    assert.match(parsed.html, /mdview-math-0|E = mc/);
+    assert.match(parsed.html, /E = mc/);
     assert.match(parsed.html, /type="checkbox"/);
     assert.match(parsed.html, /<table>/);
     assert.match(parsed.html, /src="\/assets\/docs\/image.png"/);
@@ -116,4 +109,25 @@ test('HTTP app serves tree/content/assets and rejects traversal', async t => {
 
     const assetTraversal = await request(server, '/assets/..%2Foutside.txt');
     assert.equal(assetTraversal.status, 403);
+});
+
+test('viewer navigation reads the current build entry without restarting the server', async t => {
+    const indexPath = path.resolve(__dirname, '../dist/index.html');
+    let template = '<html lang="en" data-viewer-language><title>Markdown Viewer</title><script src="/_viewer/index-first.js"></script></html>';
+    const readFile = fs.readFile;
+    t.mock.method(fs, 'readFile', (file, ...args) => file === indexPath ? Promise.resolve(template) : readFile(file, ...args));
+    const server = createApp(undefined, { config: { language: 'zh-CN' } }).listen(0, '127.0.0.1');
+    await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+    t.after(() => new Promise(resolve => server.close(resolve)));
+
+    const oldBuild = await request(server, '/');
+    assert.equal(oldBuild.status, 200);
+    assert.equal(oldBuild.headers['cache-control'], 'no-store');
+    assert.match(oldBuild.body, /index-first\.js/);
+    assert.match(oldBuild.body, /lang="zh-CN"/);
+    template = template.replace('index-first.js', 'index-second.js');
+    const newBuild = await request(server, '/index.html');
+    assert.equal(newBuild.status, 200);
+    assert.match(newBuild.body, /index-second\.js/);
+    assert.doesNotMatch(newBuild.body, /index-first\.js/);
 });

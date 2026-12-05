@@ -1,0 +1,315 @@
+export const SESSION_KEY = 'markdown-view.tabs.v1';
+export const SIDEBAR_KEY = 'markdown-view.sidebar-collapsed.v1';
+export const MOBILE_QUERY = '(max-width: 768px), (max-height: 768px) and (pointer: coarse)';
+
+export const fileName = path => path.split('/').at(-1);
+export const itemLabel = (text, key, name) => text[key].replace('{name}', () => name);
+export const readStorage = (key, storage = () => localStorage) => {
+    try { return storage().getItem(key); } catch { return null; }
+};
+export const writeStorage = (key, value, storage = () => localStorage) => {
+    try { storage().setItem(key, value); } catch { /* Private or disabled storage is optional. */ }
+};
+
+const decode = value => {
+    try { return decodeURIComponent(value); } catch { return value; }
+};
+export function readHash(hash) {
+    const value = hash.slice(1);
+    if (!value.startsWith('file/')) return { path: decode(value), anchor: null };
+    const index = value.indexOf('#', 5);
+    return index < 0 ? { path: decode(value.slice(5)), anchor: null }
+        : { path: decode(value.slice(5, index)), anchor: decode(value.slice(index + 1)) };
+}
+export function documentHash(path, anchor = null) {
+    if (!path) return '#';
+    return `#file/${encodeURIComponent(path)}${anchor === null ? '' : `#${encodeURIComponent(anchor)}`}`;
+}
+export function shareHref(path, anchor = null) {
+    return `/share?${new URLSearchParams({ path })}${anchor === null ? '' : `#${encodeURIComponent(anchor)}`}`;
+}
+
+export function restoreSession(serialized) {
+    const tabs = new Map();
+    let saved;
+    try { saved = JSON.parse(serialized); } catch { return { tabs, path: '' }; }
+    for (const item of Array.isArray(saved?.tabs) ? saved.tabs : []) {
+        if (typeof item?.path !== 'string' || !item.path || tabs.has(item.path)) continue;
+        tabs.set(item.path, { path: item.path, status: 'idle', scrollTop: Math.max(0, Number.isFinite(item.scrollTop) ? item.scrollTop : 0) });
+    }
+    const path = tabs.has(saved?.activePath) ? saved.activePath : [...tabs.keys()].at(-1) || '';
+    return { tabs, path };
+}
+
+function openLiveEvents(browser, path, onRevision) {
+    const locks = browser.navigator?.locks;
+    if (!locks || typeof browser.EventSource !== 'function') return;
+    const queued = new AbortController();
+    let source;
+    let release;
+
+    // Leave HTTP/1.1 connections available for fetching the tree, content and assets.
+    // The other requests are canceled when a visible page receives its first free slot.
+    for (let slot = 0; slot < 4; slot++) {
+        void locks.request('markdown-view.live-preview.' + slot, { signal: queued.signal }, () => {
+            if (queued.signal.aborted) return;
+            queued.abort();
+            source = new browser.EventSource('/api/content/events?' + new URLSearchParams({ path }));
+            source.onmessage = event => onRevision(event.data);
+            source.onerror = () => { if (source.readyState === browser.EventSource.CLOSED) release(); };
+            return new Promise(resolve => { release = resolve; });
+        }).catch(() => { /* The page was hidden or the browser disallows locks. */ });
+    }
+    return () => {
+        queued.abort();
+        source?.close();
+        release?.();
+    };
+}
+
+export function createReader(browser = window, request = fetch) {
+    const pageStorage = () => browser.sessionStorage;
+    const sharedStorage = () => browser.localStorage;
+    // A reload restores this page first. New pages can still resume the last-used session.
+    const savedSession = readStorage(SESSION_KEY, pageStorage) ?? readStorage(SESSION_KEY, sharedStorage);
+    const { tabs, path } = restoreSession(savedSession);
+    const listeners = new Set();
+    const contentListeners = new Set();
+    const page = browser.document;
+    let live;
+    let suspended = false;
+    let current = browser.location.hash ? readHash(browser.location.hash) : { path, anchor: null };
+    let snapshot;
+    let timer;
+    let capture;
+    let treeFiles;
+
+    const update = () => {
+        snapshot = { ...current, tabs: [...tabs.values()], active: tabs.get(current.path) };
+        listeners.forEach(listener => listener());
+        timer ??= browser.setTimeout(persist, 150);
+    };
+    function persist() {
+        capture?.();
+        browser.clearTimeout(timer);
+        timer = undefined;
+        const serialized = JSON.stringify({
+            activePath: current.path,
+            tabs: [...tabs.values()].map(({ path, scrollTop }) => ({ path, scrollTop }))
+        });
+        writeStorage(SESSION_KEY, serialized, pageStorage);
+        writeStorage(SESSION_KEY, serialized, sharedStorage);
+    }
+    const contentUrl = (tab, bounded = false) => {
+        const query = new URLSearchParams({ path: tab.path });
+        if (bounded) query.set('live', '1');
+        return '/api/content?' + query;
+    };
+    function stopLive() {
+        const state = live;
+        live = undefined;
+        state?.closeEvents?.();
+        state?.controller?.abort();
+        browser.clearTimeout(state?.retry);
+    }
+    async function refresh(state, revision = null, retried = false) {
+        if (live !== state) return;
+        if (state.controller) {
+            if (revision !== null) state.pending = revision;
+            return;
+        }
+        const { tab } = state;
+        if (revision === tab.revision) return;
+        browser.clearTimeout(state.retry);
+        const controller = new AbortController();
+        state.controller = controller;
+        try {
+            const response = await request(contentUrl(tab, revision !== null), {
+                cache: 'no-store', signal: controller.signal, headers: { 'If-None-Match': tab.revision }
+            });
+            if (response.status === 304 || response.status === 204) return;
+            if (!response.ok) throw new Error('Could not refresh document');
+            const { html } = await response.json();
+            if (typeof html !== 'string') throw new Error('Invalid document response');
+            if (live !== state) return;
+            tab.revision = response.headers?.get('ETag') || tab.revision;
+            if (html !== tab.html) {
+                capture?.();
+                tab.html = html;
+                contentListeners.forEach(listener => listener());
+            }
+        } catch {
+            if (live === state && revision !== null && !retried && state.pending === undefined) {
+                state.retry = browser.setTimeout(() => void refresh(state, revision, true), 1000);
+            }
+        } finally {
+            state.controller = undefined;
+            const pending = state.pending;
+            state.pending = undefined;
+            if (pending !== undefined) void refresh(state, pending);
+        }
+    }
+    function syncLive(revalidate = false) {
+        const tab = tabs.get(current.path);
+        if (suspended || page?.hidden || tab?.status !== 'ready' || !tab.revision) { stopLive(); return; }
+        if (live?.tab !== tab) {
+            stopLive();
+            const state = live = { tab };
+            state.closeEvents = openLiveEvents(browser, tab.path, revision => void refresh(state, revision));
+        }
+        if (revalidate) void refresh(live);
+    }
+    function load(tab) {
+        const controller = new AbortController();
+        tab.controller = controller;
+        tab.status = 'loading';
+        update();
+        request(contentUrl(tab), { signal: controller.signal })
+            .then(async response => {
+                if (!response.ok) throw new Error('Could not load document');
+                const { html } = await response.json();
+                if (typeof html !== 'string') throw new Error('Invalid document response');
+                if (tabs.get(tab.path) !== tab) return;
+                Object.assign(tab, { html, status: 'ready', revision: response.headers?.get('ETag') });
+            }).catch(() => { if (tabs.get(tab.path) === tab) tab.status = 'error'; })
+            .finally(() => {
+                if (tabs.get(tab.path) !== tab) return;
+                delete tab.controller;
+                update();
+                if (tab.path === current.path) syncLive();
+            });
+    }
+    function ensureActive() {
+        if (!current.path) { stopLive(); update(); return; }
+        let tab = tabs.get(current.path);
+        if (!tab) { tab = { path: current.path, status: 'idle', scrollTop: 0 }; tabs.set(current.path, tab); }
+        if (tab.status === 'idle') load(tab);
+        else update();
+        syncLive(live?.tab !== tab);
+    }
+    function select(path) {
+        if (path !== current.path) { navigate(path); return; }
+        const tab = tabs.get(path);
+        if (tab?.status === 'error') load(tab);
+        else syncLive(true);
+    }
+    function navigate(path = '', anchor = null, replace = false) {
+        capture?.();
+        const hash = documentHash(path, anchor);
+        if (browser.location.hash !== hash && (path || browser.location.hash)) {
+            browser.history[replace ? 'replaceState' : 'pushState'](null, '', hash);
+        }
+        if (current.path === path && current.anchor === anchor) return;
+        current = { path, anchor };
+        ensureActive();
+    }
+    function syncHash() {
+        const next = readHash(browser.location.hash);
+        if (next.path === current.path && next.anchor === current.anchor) return;
+        capture?.();
+        current = next;
+        ensureActive();
+    }
+    function remove(tab) {
+        tabs.delete(tab.path);
+        tab.controller?.abort();
+    }
+    function closeTabs(paths, fallback, replace = false) {
+        let changed = false;
+        for (const path of paths) {
+            const tab = tabs.get(path);
+            if (!tab) continue;
+            remove(tab);
+            changed = true;
+        }
+        if (!changed) return;
+        if ((current.path && !tabs.has(current.path)) || (!tabs.size && current.anchor !== null)) {
+            navigate(tabs.has(fallback) ? fallback : [...tabs.keys()].at(-1), null, replace);
+        }
+        else update();
+    }
+    function close(path) { closeTabs([path]); }
+    function closeRelated(path, scope) {
+        const paths = [...tabs.keys()];
+        const index = paths.indexOf(path);
+        if (index < 0) return;
+        if (scope === 'left') closeTabs(paths.slice(0, index), path);
+        else if (scope === 'right') closeTabs(paths.slice(index + 1), path);
+        else if (scope === 'others') closeTabs(paths.filter(item => item !== path), path);
+    }
+    function reorder(path, index) {
+        if (!tabs.has(path) || !Number.isInteger(index) || index < 0 || index >= tabs.size) return;
+        const ordered = [...tabs.values()];
+        const previous = ordered.indexOf(tabs.get(path));
+        if (previous === index) return;
+        const [tab] = ordered.splice(previous, 1);
+        ordered.splice(index, 0, tab);
+        tabs.clear();
+        for (const item of ordered) tabs.set(item.path, item);
+        update();
+    }
+    function closeAll() { closeTabs(tabs.keys()); }
+    const reconcile = files => {
+        const previous = treeFiles;
+        treeFiles = files;
+        // On startup, clean up stale restored tabs. Later, only close paths that disappeared from the tree.
+        const removed = [...tabs.keys()].filter(path => !files.has(path) && (!previous || previous.has(path)));
+        closeTabs(removed, undefined, true);
+    };
+    function applyMutation(action, previous, result) {
+        capture?.();
+        const affected = value => value && (value === previous || (result.type === 'directory' && value.startsWith(`${previous}/`)));
+        const relocated = (action === 'rename' || action === 'move') && previous !== result.path;
+        const deleted = action === 'delete';
+        const remap = value => affected(value) ? (deleted ? '' : relocated ? result.path + value.slice(previous.length) : value) : value;
+        if (relocated || deleted) {
+            const next = [...tabs.values()];
+            tabs.clear();
+            for (const tab of next) {
+                const path = remap(tab.path);
+                if (path !== tab.path) tab.controller?.abort();
+                if (path) tabs.set(path, path === tab.path ? tab : { path, status: 'idle', scrollTop: tab.scrollTop });
+            }
+            if (affected(current.path)) navigate(remap(current.path) || [...tabs.keys()].at(-1), deleted ? null : current.anchor, true);
+            else update();
+        } else if (action === 'create' && result.type === 'file') navigate(result.path);
+        return remap;
+    }
+    const onFocus = () => syncLive(true);
+    const onVisibility = () => syncLive(!page.hidden);
+    const onPageHide = () => { suspended = true; stopLive(); persist(); };
+    const onPageShow = () => { suspended = false; syncLive(true); };
+    browser.history.scrollRestoration = 'manual';
+    if (!browser.location.hash && current.path) browser.history.replaceState(null, '', documentHash(current.path));
+    browser.addEventListener('hashchange', syncHash);
+    browser.addEventListener('beforeunload', persist);
+    browser.addEventListener('pagehide', onPageHide);
+    browser.addEventListener('pageshow', onPageShow);
+    browser.addEventListener('focus', onFocus);
+    page?.addEventListener('visibilitychange', onVisibility);
+    ensureActive();
+
+    return {
+        subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+        snapshot: () => snapshot,
+        subscribeContent(listener) { contentListeners.add(listener); return () => contentListeners.delete(listener); },
+        contentSnapshot: () => tabs.get(current.path)?.html,
+        navigate, select, close, closeAll, closeRelated, reorder, reconcile, applyMutation,
+        retry(tab) { if (tabs.get(tab.path) === tab && tab.status === 'error') load(tab); },
+        captureScroll(fn) { capture = fn; return () => { if (capture === fn) capture = undefined; }; },
+        saveScroll(tab, top) { if (tab.scrollTop !== top) { tab.scrollTop = top; timer ??= browser.setTimeout(persist, 150); } },
+        dispose() {
+            persist();
+            browser.removeEventListener('hashchange', syncHash);
+            browser.removeEventListener('beforeunload', persist);
+            browser.removeEventListener('pagehide', onPageHide);
+            browser.removeEventListener('pageshow', onPageShow);
+            browser.removeEventListener('focus', onFocus);
+            page?.removeEventListener('visibilitychange', onVisibility);
+            stopLive();
+            contentListeners.clear();
+            for (const tab of tabs.values()) remove(tab);
+            listeners.clear();
+        }
+    };
+}

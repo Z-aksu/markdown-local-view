@@ -1,0 +1,13 @@
+{
+  "newFile": ["New Markdown file", "新建 Markdown"],
+  "newFileHere": ["New Markdown file here", "在此新建 Markdown"],
+  "newFolderHere": ["New folder here", "在此新建文件夹"],
+  "createDestination": ["New in", "新建到"],
+  "expandFolder": ["Expand {name}", "展开 {name}"],
+  "collapseFolder": ["Collapse {name}", "收起 {name}"],
+  "changeLocation": ["Change location", "更改位置"],
+  "destinationFolder": ["Destination folder", "目标文件夹"],
+  "searchFolders": ["Search folders", "搜索文件夹"],
+  "noMatchingFolders": ["No matching folders", "未找到匹配的文件夹"],
+  "exampleMarkdownName": ["Example", "示例"]
+}

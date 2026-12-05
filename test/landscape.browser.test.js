@@ -5,10 +5,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { createApp } = require('../src/server');
 
-let chromium;
-try { ({ chromium } = require('playwright')); } catch (_) { /* optional browser tests */ }
+const { chromium } = require('playwright');
 
-test('mobile landscape reading in a real browser', { skip: !chromium && 'Install Playwright to run browser regression tests' }, async t => {
+test('mobile landscape reading in a real browser', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'markdown-view-landscape-'));
     const guide = [
         '# Reading on the go', '',
@@ -304,8 +303,12 @@ test('mobile landscape reading in a real browser', { skip: !chromium && 'Install
         await page.locator('#landscape-hint-close').click();
         await page.locator('#tabs .tab').first().click();
         await page.waitForFunction(() => document.querySelector('#tabs .tab.active').dataset.path === 'other.md');
+        await page.locator('#markdown-content').getByRole('heading', { name: 'other.md', exact: true }).waitFor();
         await settle(page);
-        await page.locator('.content').evaluate(content => { content.scrollTop = 1100; });
+        assert.equal(await page.locator('.content').evaluate(content => {
+            content.scrollTop = 1100;
+            return content.scrollTop;
+        }), 1100);
         await settle(page);
         await clickMode(page, false);
         assert.equal(await page.locator('#tabs .tab.active').getAttribute('data-path'), 'other.md');

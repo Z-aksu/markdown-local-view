@@ -1,213 +1,180 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
 
-const script = fs.readFileSync(path.join(__dirname, '../public/script.js'), 'utf8');
-const storageKey = 'markdown-view.tabs.v1';
-
-function createReader(saved) {
-    const storage = new Map(saved ? [[storageKey, JSON.stringify(saved)]] : []);
-    const frames = [];
-    const events = new Map();
-    let scrollListener;
-    let scrollTop = 0;
-    let maxScroll = 10000;
-    let html = '';
-    let images = [];
-    const content = {
-        get scrollTop() { return scrollTop; },
-        set scrollTop(value) { scrollTop = Math.min(maxScroll, Math.max(0, value)); },
-        addEventListener(type, listener) { if (type === 'scroll') scrollListener = listener; }
+function browserWith(saved, hash = '') {
+    const browser = new EventTarget();
+    const values = new Map([['markdown-view.tabs.v1', JSON.stringify(saved)]]);
+    const historyWrites = [];
+    const writeHistory = method => (_state, _title, value) => {
+        historyWrites.push({ method, value });
+        browser.location.hash = value;
     };
-    const article = {
-        get innerHTML() { return html; },
-        set innerHTML(value) {
-            html = value;
-            maxScroll = value.includes('loading-state') ? 0 : 10000;
-            content.scrollTop = scrollTop;
-        },
-        querySelectorAll(selector) { return selector === 'img' ? images : []; }
-    };
-    const context = vm.createContext({
-        console,
-        document: {
-            addEventListener() {},
-            querySelector() { return content; },
-            querySelectorAll() { return []; },
-            getElementById(id) {
-                return id === 'markdown-content' ? article : { scrollIntoView() { content.scrollTop = 1800; } };
-            }
-        },
-        window: {
-            history: { scrollRestoration: 'auto' },
-            addEventListener(type, listener) { events.set(type, listener); },
-            setTimeout() { return 1; },
-            clearTimeout() {}
-        },
-        localStorage: {
-            getItem(key) { return storage.get(key) || null; },
-            setItem(key, value) { storage.set(key, value); }
-        },
-        requestAnimationFrame(callback) { frames.push(callback); return frames.length; }
+    return Object.assign(browser, {
+        location: { hash },
+        history: { pushState: writeHistory('push'), replaceState: writeHistory('replace') },
+        historyWrites, setTimeout, clearTimeout,
+        localStorage: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) }
     });
-    const run = source => vm.runInContext(source, context);
-    run(script);
-    run('renderTabs = () => {}; loadContent = () => {}; setupContentScrollMemory(); restoreTabs();');
-    const frame = () => {
-        scrollListener();
-        const pending = frames.splice(0);
-        pending.forEach(callback => callback());
-    };
-    return {
-        content,
-        run,
-        frame,
-        setMaxScroll(value) { maxScroll = value; content.scrollTop = scrollTop; },
-        setImages(count) {
-            images = Array.from({ length: count }, () => ({
-                complete: false,
-                listeners: {},
-                addEventListener(type, listener) { this.listeners[type] = listener; },
-                settle() { this.complete = true; this.listeners.load?.(); }
-            }));
-            return images;
-        },
-        settle() { frame(); frame(); frame(); },
-        select(file, top = 0, loading = false) {
-            run(`if (!tabs.has(${JSON.stringify(file)})) tabs.set(${JSON.stringify(file)}, {
-                path: ${JSON.stringify(file)}, title: ${JSON.stringify(file)},
-                scrollTop: ${top}, loading: ${loading}, requested: true, html: '<h1>Document</h1>'
-            }); activateTab(${JSON.stringify(file)});`);
-        },
-        loaded() { run("{ const tab = tabs.get(activePath); tab.html = '<h1>Document</h1>'; tab.loading = false; renderTabContent(tab); }"); },
-        save(event = 'beforeunload') {
-            events.get(event)();
-            return JSON.parse(storage.get(storageKey));
-        },
-        snapshot() { run('persistTabs();'); return JSON.parse(storage.get(storageKey)); },
-        history: context.window.history
-    };
+}
+const response = html => ({ ok: true, json: async () => ({ html }) });
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const savedFor = scrollTop => ({ activePath: 'guide.md', tabs: [{ path: 'guide.md', scrollTop }] });
+const savedState = browser => JSON.parse(browser.localStorage.getItem('markdown-view.tabs.v1'));
+
+for (const event of ['beforeunload', 'pagehide']) {
+    test(`${event} synchronously captures the visible position`, async t => {
+        const { createReader } = await import('../frontend/src/reader/session.mjs');
+        const browser = browserWith(savedFor(1200));
+        const reader = createReader(browser, async () => response('<p>Guide</p>'));
+        t.after(() => reader.dispose());
+        await tick();
+        const tab = reader.snapshot().active;
+        assert.equal(tab.scrollTop, 1200);
+        reader.captureScroll(() => reader.saveScroll(tab, 0));
+        browser.dispatchEvent(new Event(event));
+        assert.deepEqual(savedState(browser), savedFor(0));
+        assert.equal(browser.history.scrollRestoration, 'manual');
+    });
 }
 
-test('refresh saves the visible position even before the scroll event runs', () => {
-    const reader = createReader();
-    reader.select('guide.md');
-    reader.settle();
-    reader.content.scrollTop = 1000;
-    assert.equal(reader.save().tabs[0].scrollTop, 1000);
+test('navigation captures the outgoing position before showing any loading state', async t => {
+    const { createReader } = await import('../frontend/src/reader/session.mjs');
+    const browser = browserWith(savedFor(1200));
+    const pending = new Promise(() => {});
+    const reader = createReader(browser, url => url.endsWith('guide.md') ? Promise.resolve(response('<p>Guide</p>')) : pending);
+    t.after(() => reader.dispose());
+    await tick();
+    const tab = reader.snapshot().active;
+    const detach = reader.captureScroll(() => reader.saveScroll(tab, 950));
+    reader.navigate('slow.md');
+    detach();
+    assert.equal(reader.snapshot().active.status, 'loading');
+    browser.dispatchEvent(new Event('pagehide'));
+    assert.deepEqual(savedState(browser), { activePath: 'slow.md', tabs: [{ path: 'guide.md', scrollTop: 950 }, { path: 'slow.md', scrollTop: 0 }] });
+    reader.navigate('guide.md');
+    assert.equal(reader.snapshot().active, tab);
+    assert.equal(tab.scrollTop, 950);
 });
 
-test('pagehide also saves the latest visible position', () => {
-    const reader = createReader();
-    reader.select('guide.md');
-    reader.settle();
-    reader.content.scrollTop = 1250;
-    assert.equal(reader.save('pagehide').tabs[0].scrollTop, 1250);
-});
-
-test('loading placeholders cannot overwrite a saved reading position', () => {
-    const reader = createReader();
-    reader.select('guide.md', 1000, true);
-    reader.settle();
-    assert.equal(reader.content.scrollTop, 0);
-    assert.equal(reader.save().tabs[0].scrollTop, 1000);
-    reader.loaded();
-    reader.settle();
-    assert.equal(reader.content.scrollTop, 1000);
-});
-
-test('switching tabs captures scrolling before a pending scroll event', () => {
-    const reader = createReader();
-    reader.select('first.md');
-    reader.settle();
-    reader.content.scrollTop = 950;
-    reader.select('second.md', 400);
-    reader.settle();
-    assert.equal(reader.content.scrollTop, 400);
-    reader.select('first.md');
-    reader.settle();
-    assert.equal(reader.content.scrollTop, 950);
-});
-
-test('stale restoration frames cannot scroll the newly selected loading tab', () => {
-    const reader = createReader();
-    reader.select('first.md', 950);
-    reader.select('second.md', 400, true);
-    reader.frame();
-    assert.equal(reader.content.scrollTop, 0);
-    assert.deepEqual(reader.snapshot().tabs.map(tab => tab.scrollTop), [950, 400]);
-    reader.loaded();
-    reader.settle();
-    assert.equal(reader.content.scrollTop, 400);
-});
-
-test('refreshing during restoration preserves the target position', () => {
-    const reader = createReader();
-    reader.select('guide.md', 1400);
-    assert.equal(reader.save().tabs[0].scrollTop, 1400);
-    reader.settle();
-    assert.equal(reader.content.scrollTop, 1400);
-});
-
-test('repeated refreshes retain the position across slow content loads', () => {
-    let saved = { activePath: 'guide.md', tabs: [{ path: 'guide.md', scrollTop: 1750 }] };
-    for (let refresh = 0; refresh < 6; refresh++) {
-        const reader = createReader(saved);
-        reader.run("activateTab('guide.md');");
-        reader.settle();
-        saved = reader.save();
-        assert.equal(saved.tabs[0].scrollTop, 1750);
-        reader.loaded();
-        reader.settle();
-        assert.equal(reader.content.scrollTop, 1750);
-        saved = reader.save();
-    }
-});
-
-test('scrolling back to the top is remembered as an intentional position', () => {
-    const reader = createReader();
-    reader.select('guide.md', 1000);
-    reader.settle();
-    reader.content.scrollTop = 0;
-    assert.equal(reader.save().tabs[0].scrollTop, 0);
-});
-
-test('anchor navigation still takes precedence over a saved offset', () => {
-    const reader = createReader();
-    reader.run("activeAnchor = 'section';");
-    reader.select('guide.md', 500);
-    reader.settle();
-    assert.equal(reader.content.scrollTop, 1800);
-    assert.equal(reader.save().tabs[0].scrollTop, 1800);
-});
-
-test('the application owns scroll restoration', () => {
-    assert.equal(createReader().history.scrollRestoration, 'manual');
-});
-
-test('unloaded images cannot replace the saved position with a clamped offset', () => {
-    let saved = { activePath: 'images.md', tabs: [{ path: 'images.md', scrollTop: 1600 }] };
+test('refreshing repeatedly during a content request preserves the saved position', async () => {
+    const { createReader } = await import('../frontend/src/reader/session.mjs');
+    const browser = browserWith(savedFor(1600));
     for (let refresh = 0; refresh < 3; refresh++) {
-        const reader = createReader(saved);
-        const images = reader.setImages(14);
-        reader.run("activateTab('images.md');");
-        reader.loaded();
-        reader.setMaxScroll(0);
-        reader.settle();
-        assert.equal(reader.content.scrollTop, 0);
-        assert.equal(reader.save().tabs[0].scrollTop, 1600);
-        for (const image of images.slice(0, -1)) {
-            reader.setMaxScroll(0);
-            image.settle();
-            reader.settle();
-            assert.equal(reader.save().tabs[0].scrollTop, 1600);
-        }
-        reader.setMaxScroll(10000);
-        images.at(-1).settle();
-        reader.settle();
-        assert.equal(reader.content.scrollTop, 1600);
-        saved = reader.save();
+        const reader = createReader(browser, () => new Promise(() => {}));
+        assert.equal(reader.snapshot().active.status, 'loading');
+        reader.dispose();
+        assert.deepEqual(savedState(browser), savedFor(1600));
     }
+});
+
+test('legacy and reserved-character hash entries load without writing duplicate history', async t => {
+    const { createReader, documentHash } = await import('../frontend/src/reader/session.mjs');
+    const browser = browserWith(null, '#guide.md');
+    const reader = createReader(browser, async () => response('<p>Guide</p>'));
+    t.after(() => reader.dispose());
+    reader.navigate('notes/数学 #?%.md', '第二节 #?');
+    assert.equal(browser.location.hash, documentHash('notes/数学 #?%.md', '第二节 #?'));
+    browser.location.hash = '#guide.md';
+    browser.dispatchEvent(new Event('hashchange'));
+    assert.equal(reader.snapshot().path, 'guide.md');
+    assert.equal(reader.snapshot().anchor, null);
+    assert.equal(browser.historyWrites.length, 1);
+});
+
+test('an aborted request that still resolves cannot replace the reopened tab', async t => {
+    const { createReader } = await import('../frontend/src/reader/session.mjs');
+    const browser = browserWith(null);
+    const pending = [];
+    const reader = createReader(browser, (_url, { signal }) => new Promise(resolve => pending.push({ signal, resolve })));
+    t.after(() => reader.dispose());
+    reader.navigate('guide.md');
+    reader.close('guide.md');
+    assert.equal(pending[0].signal.aborted, true);
+    reader.navigate('guide.md');
+    pending[1].resolve(response('new'));
+    await tick();
+    pending[0].resolve(response('old'));
+    await tick();
+    assert.equal(reader.snapshot().active.html, 'new');
+});
+
+test('reordering keeps the active tab, reading positions and browser history', async t => {
+    const { createReader, documentHash } = await import('../frontend/src/reader/session.mjs');
+    const tabs = ['a.md', 'b.md', 'c.md'].map((path, index) => ({ path, scrollTop: 100 + index }));
+    const browser = browserWith({ activePath: 'b.md', tabs }, documentHash('b.md', 'heading'));
+    const reader = createReader(browser, async () => response('<p>Document</p>'));
+    t.after(() => reader.dispose());
+    await tick();
+    const { active } = reader.snapshot();
+    const [a, b, c] = reader.snapshot().tabs;
+    reader.reorder('a.md', 2);
+    assert.deepEqual(reader.snapshot().tabs, [b, c, a]);
+    assert.equal(reader.snapshot().active, active);
+    assert.equal(reader.snapshot().anchor, 'heading');
+    assert.deepEqual(browser.historyWrites, []);
+    const reordered = reader.snapshot();
+    for (const [path, index] of [['a.md', 2], ['missing.md', 1], ['b.md', -1], ['b.md', 3], ['b.md', 1.5]]) {
+        reader.reorder(path, index);
+        assert.equal(reader.snapshot(), reordered);
+    }
+    browser.dispatchEvent(new Event('pagehide'));
+    assert.deepEqual(savedState(browser), { activePath: 'b.md', tabs: [tabs[1], tabs[2], tabs[0]] });
+});
+
+test('closing a batch aborts removed requests and navigates directly to the anchor tab', async t => {
+    const { createReader, documentHash } = await import('../frontend/src/reader/session.mjs');
+    const tabs = ['a.md', 'b.md', 'c.md', 'd.md'].map((path, index) => ({ path, scrollTop: 100 + index }));
+    const browser = browserWith({ activePath: 'd.md', tabs }, documentHash('d.md', 'heading'));
+    const requested = [];
+    const reader = createReader(browser, (url, { signal }) => {
+        requested.push({ path: new URL(url, 'http://localhost').searchParams.get('path'), signal });
+        return new Promise(() => {});
+    });
+    t.after(() => reader.dispose());
+    const snapshots = [];
+    reader.subscribe(() => snapshots.push(reader.snapshot().path));
+
+    reader.closeRelated('b.md', 'left');
+    assert.deepEqual(snapshots, ['d.md']);
+    assert.equal(reader.snapshot().anchor, 'heading');
+    assert.equal(requested[0].signal.aborted, false);
+    assert.deepEqual(browser.historyWrites, []);
+    reader.closeRelated('b.md', 'right');
+    assert.deepEqual(snapshots, ['d.md', 'b.md']);
+    assert.equal(requested[0].signal.aborted, true);
+    assert.deepEqual(requested.map(item => item.path), ['d.md', 'b.md']);
+    assert.deepEqual(browser.historyWrites, [{ method: 'push', value: documentHash('b.md') }]);
+    browser.dispatchEvent(new Event('pagehide'));
+    assert.deepEqual(savedState(browser), { activePath: 'b.md', tabs: [tabs[1]] });
+});
+
+test('a reloading page restores its own reading session after another page saves', async t => {
+    const { createReader } = await import('../frontend/src/reader/session.mjs');
+    const storage = () => {
+        const values = new Map();
+        return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+    };
+    const first = browserWith(savedFor(0), '#guide.md');
+    const second = browserWith(null, '#guide.md');
+    second.localStorage = first.localStorage;
+    first.sessionStorage = storage();
+    second.sessionStorage = storage();
+    const load = async () => response('<p>Guide</p>');
+    const firstReader = createReader(first, load);
+    const secondReader = createReader(second, load);
+    t.after(() => { firstReader.dispose(); secondReader.dispose(); });
+    await tick();
+
+    firstReader.navigate('extra.md');
+    firstReader.navigate('guide.md');
+    firstReader.saveScroll(firstReader.snapshot().active, 320);
+    first.dispatchEvent(new Event('pagehide'));
+    secondReader.saveScroll(secondReader.snapshot().active, 900);
+    second.dispatchEvent(new Event('pagehide'));
+    assert.deepEqual(savedState(first), savedFor(900));
+
+    const reloaded = createReader(first, load);
+    t.after(() => reloaded.dispose());
+    assert.equal(reloaded.snapshot().active.scrollTop, 320);
+    assert.deepEqual(reloaded.snapshot().tabs.map(tab => tab.path), ['guide.md', 'extra.md']);
 });
