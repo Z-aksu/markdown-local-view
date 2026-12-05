@@ -1,0 +1,9 @@
+{
+  "emptyTrash": ["Empty Recycle bin", "清空回收站"],
+  "confirmEmptyTrash": ["Empty the Recycle bin?", "确认清空回收站？"],
+  "emptyTrashWarning": ["Permanently delete all listed items ({name}), including folder contents. This cannot be undone.", "将永久删除 {name} 个项目（包括文件夹中的内容），删除后无法恢复。"],
+  "emptyingTrash": ["Emptying the Recycle bin…", "正在清空回收站…"],
+  "trashCleared": ["The Recycle bin was emptied.", "回收站已清空。"],
+  "trashClearedSnapshot": ["The selected items were permanently deleted.", "本次确认的项目已永久删除。"],
+  "trashClearFailed": ["Permanent deletion failed for {name} of the items. You can retry.", "有 {name} 个项目未能永久删除，可以重试。"]
+}

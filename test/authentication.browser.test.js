@@ -61,7 +61,10 @@ test('browser sign-in on mobile; remembered login and single-article sharing wit
     assert.ok(await page.evaluate(password => !Object.values(localStorage).some(value => value.includes(password)), config.password));
     assert.doesNotMatch(await page.evaluate(() => document.cookie), /mdv_(?:session|remember)/);
 
-    const [newTab] = await Promise.all([page.waitForEvent('popup'), page.locator('.share-document').click()]);
+    await button(page, '打开文档菜单').tap();
+    await button(page, `操作：${file}`).tap();
+    const share = page.getByRole('menuitem', { name: '分享文档', exact: true });
+    const [newTab] = await Promise.all([context.waitForEvent('page'), share.tap()]);
     await title(newTab, '本次分享').waitFor();
     const shareUrl = new URL(newTab.url());
     assert.equal(shareUrl.pathname, '/share');
@@ -89,7 +92,8 @@ test('browser sign-in on mobile; remembered login and single-article sharing wit
     await read.waitForFunction(top => Math.abs(document.querySelector('.shared-reader .content')?.scrollTop - top) <= 2, position);
 
     const signOut = async () => {
-        await button(page, '打开文档菜单').tap();
+        const files = page.locator('#file-sidebar-toggle');
+        if (await files.getAttribute('aria-expanded') === 'false') await files.tap();
         assert.equal(await button(page, '退出登录').count(), 0);
         await button(page, '设置').tap();
         await button(page, '退出登录').waitFor();

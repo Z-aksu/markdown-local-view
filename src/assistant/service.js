@@ -136,9 +136,10 @@ async function createAssistant(rootPath, { isMarkdown, config, runner } = {}) {
         return store.change(() => ({ id: makeSession(doc, '').id }));
     });
 
-    const deleteSession = (name, sessionId) => serialize(async () => {
+    const removeSession = (name, sessionId, clearCurrent) => serialize(async () => {
         const doc = await ensure(await document(name));
         const session = sessionFor(doc, sessionId);
+        if (clearCurrent && latestSession(doc)?.id !== session.id) fail(404, 'notFound');
         const job = jobs.get(session.id);
         if (job) {
             job.controller.abort();
@@ -149,11 +150,16 @@ async function createAssistant(rootPath, { isMarkdown, config, runner } = {}) {
         await removeWorkspace(root, doc.id, session.id);
         await store.change(() => {
             store.run('DELETE FROM turns WHERE session_id = ?', [session.id]);
-            store.run('DELETE FROM sessions WHERE id = ?', [session.id]);
+            if (clearCurrent) {
+                // Keep the empty chat current so that an older conversation cannot reappear on reload.
+                store.run("UPDATE sessions SET title = '', thread = NULL WHERE id = ?", [session.id]);
+            } else store.run('DELETE FROM sessions WHERE id = ?', [session.id]);
         });
         jobs.delete(session.id);
         return { ok: true };
     });
+    const deleteSession = (name, id) => removeSession(name, id, false);
+    const clearChat = (name, id) => removeSession(name, id, true);
 
     async function formProposal(output, snapshot, doc, session, workspace) {
         if (output === null || output === snapshot.source) return null;
@@ -245,7 +251,7 @@ async function createAssistant(rootPath, { isMarkdown, config, runner } = {}) {
         return () => persist(activity);
     }
 
-    const send = ({ path: name, sessionId, prompt, images: uploads }) => serialize(async () => {
+    const send = ({ path: name, sessionId, documentChat, prompt, images: uploads }) => serialize(async () => {
         if (typeof prompt !== 'string' || Buffer.byteLength(prompt) > MAX_PROMPT) fail(400, 'invalidPrompt');
         const decoded = decodeImages(uploads);
         const text = prompt.trim();
@@ -254,7 +260,9 @@ async function createAssistant(rootPath, { isMarkdown, config, runner } = {}) {
         const doc = await ensure(item, true);
         if (jobs.size >= MAX_JOBS || (sessionId && jobs.has(sessionId))) fail(409, 'alreadyRunning');
         const snapshot = await readDocument(item.full);
-        const session = sessionId ? sessionFor(doc, sessionId) : await store.change(() => makeSession(doc, ''));
+        const current = documentChat === true ? latestSession(doc) : null;
+        if (documentChat === true && sessionId && current?.id !== sessionId) fail(404, 'notFound');
+        const session = sessionId ? sessionFor(doc, sessionId) : current ?? await store.change(() => makeSession(doc, ''));
         if (jobs.has(session.id)) fail(409, 'alreadyRunning');
         const id = randomUUID();
         const attachments = await attachmentsDir(doc, session, true);
@@ -386,7 +394,8 @@ async function createAssistant(rootPath, { isMarkdown, config, runner } = {}) {
         })();
         return closePromise;
     }
-    return { state, listSessions, renameSession, newSession, deleteSession, send, cancel, attachment, preview, apply, relocate, destroyed, close };
+    return { state, listSessions, renameSession, newSession, deleteSession, clearChat, send, cancel, attachment, preview, apply, relocate, destroyed, close,
+        coordinateDocumentWrite: serialize };
 }
 
 module.exports = { createAssistant };

@@ -9,5 +9,7 @@
   "destinationFolder": ["Destination folder", "目标文件夹"],
   "searchFolders": ["Search folders", "搜索文件夹"],
   "noMatchingFolders": ["No matching folders", "未找到匹配的文件夹"],
-  "exampleMarkdownName": ["Example", "示例"]
+  "exampleMarkdownName": ["Example", "示例"],
+  "startBlankDocument": ["Start writing this document", "开始写这篇文档"],
+  "blankDocument": ["This document is empty", "这篇文档是空白的"]
 }

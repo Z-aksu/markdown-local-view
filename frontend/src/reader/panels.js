@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 const minimum = { left: 180, right: 320 };
-const documentMinimum = 360;
+const documentWidth = 640;
 const gutter = 8;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const direction = { left: 1, right: -1 };
@@ -12,16 +12,21 @@ export function useReaderPanels({ mobile, collapsed, assistantOpen, assistantMax
     const [preferred, setPreferred] = useState({ left: 292, right: 420 });
     const [preview, setPreview] = useState(null);
     const pointer = useRef(null);
-    const leftVisible = !mobile && !collapsed;
     const leftCap = Math.max(minimum.left, Math.min(500, Math.floor(viewport * .6)));
-    // Use the committed left width for the dock decision, so it cannot flip modes mid-drag.
-    const leftAtRest = leftVisible ? clamp(preferred.left, minimum.left, leftCap) + gutter : 0;
-    const rightRoom = viewport - documentMinimum - minimum.right - gutter;
-    const docked = assistantOpen && !assistantMaximized && !mobile && leftAtRest <= rightRoom;
-    const leftMax = docked ? Math.min(leftCap, rightRoom - gutter) : leftCap;
+    const single = assistantOpen && (mobile || viewport < documentWidth + minimum.right + gutter);
+    const docked = assistantOpen && !assistantMaximized && !single;
+    // Committed widths keep the choice of a pinned sidebar or drawer stable while dragging.
+    const leftAtRest = clamp(preferred.left, minimum.left, leftCap);
+    const rightWithSidebar = viewport - leftAtRest - documentWidth - 2 * gutter;
+    const drawer = mobile || single || assistantMaximized ||
+        (docked && rightWithSidebar < minimum.right);
+    const leftVisible = !drawer && !collapsed;
+    const leftMax = docked && leftVisible
+        ? Math.min(leftCap, viewport - documentWidth - Math.min(preferred.right, rightWithSidebar) - 2 * gutter)
+        : leftCap;
     const shown = side => preview?.side === side ? preview.requested : preferred[side];
     const left = clamp(shown('left'), minimum.left, leftMax);
-    const rightMax = Math.max(minimum.right, Math.min(640, viewport - documentMinimum - gutter - (leftVisible ? left + gutter : 0)));
+    const rightMax = Math.max(minimum.right, Math.min(640, viewport - documentWidth - gutter - (leftVisible ? left + gutter : 0)));
     const right = clamp(shown('right'), minimum.right, rightMax);
     const limits = { left: leftMax, right: rightMax };
     const widths = { left, right };
@@ -102,7 +107,7 @@ export function useReaderPanels({ mobile, collapsed, assistantOpen, assistantMax
         };
     };
     return {
-        docked, resizing: Boolean(preview), separator,
+        docked, drawer, single, resizing: Boolean(preview), separator,
         style: { '--sidebar-width': `${left}px`, '--assistant-width': `${right}px`, '--panel-gutter': `${gutter}px` }
     };
 }

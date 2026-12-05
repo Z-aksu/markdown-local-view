@@ -6,6 +6,7 @@ import { SharedArticle } from './components/SharedArticle.jsx';
 import { SharedFolder } from './components/SharedFolder.jsx';
 import { createReader } from './reader/session.mjs';
 import creationLabels from '../../src/creation-labels.json';
+import trashLabels from '../../src/trash-labels.json';
 import './reader.css';
 
 const root = createRoot(document.getElementById('root'));
@@ -30,9 +31,13 @@ async function bootstrap() {
         return;
     }
     // The server can pick up a rebuilt frontend before it reloads its localized strings.
-    if (!text.createDestination) {
+    if (!text.createDestination || !text.startBlankDocument) {
         const locale = document.documentElement.lang === 'zh-CN' ? 1 : 0;
         text = { ...text, ...Object.fromEntries(Object.entries(creationLabels).map(([key, pair]) => [key, pair[locale]])) };
+    }
+    if (!text.emptyTrash) {
+        const locale = document.documentElement.lang === 'zh-CN' ? 1 : 0;
+        text = { ...text, ...Object.fromEntries(Object.entries(trashLabels).map(([key, pair]) => [key, pair[locale]])) };
     }
     const status = await loginStatus();
     if (status.enabled) {

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { fileName, readHash, shareHref } from '../reader/session.mjs';
 import { createEntry, goToAnchor, ImagePreview } from './MarkdownPane.jsx';
+import { useResourcePathHint } from './ResourcePathHint.jsx';
 import { useSharedResource } from '../reader/shared-resource.js';
 import { rememberSharedScroll } from '../reader/share-scroll.mjs';
 
@@ -33,6 +34,7 @@ export function SharedArticleContent({ path, token, folder, allowedDocuments, te
     const { result, retry } = useSharedResource(path?.trim() ? `${endpoint}?${params}` : null, Boolean(token), readArticle);
 
     const html = result?.data;
+    const pathHint = useResourcePathHint(path, html);
     useLayoutEffect(() => {
         if (html === undefined) return;
         const entry = createEntry(html, text);
@@ -91,9 +93,10 @@ export function SharedArticleContent({ path, token, folder, allowedDocuments, te
                 {!path?.trim() || result?.unavailable ? <p className="loading-state error-state" role="alert">{text.sharedDocumentUnavailable}</p>
                     : result?.error ? <div className="loading-state error-state"><p role="alert">{text.loadContentError}</p><button className="retry-button" type="button" onClick={retry}>{text.retry}</button></div>
                     : html === undefined ? <div className="loading-state" role="status"><span className="loading-spinner" aria-hidden="true"/>{text.loading}</div>
-                    : <div ref={slot} className="markdown-slot"/>}
+                    : <div ref={slot} className="markdown-slot" {...pathHint.handlers}/>}
             </article>
         </main>
+        {pathHint.tooltip}
         <ImagePreview image={image} close={closeImage} text={text}/>
     </>;
 }

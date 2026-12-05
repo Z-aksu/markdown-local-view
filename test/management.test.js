@@ -222,6 +222,7 @@ test('viewer capabilities do not expose the library path to local or remote clie
     const capabilities = await local.json();
     assert.equal(capabilities.libraryName, path.basename(root));
     assert.equal('copyPathBase' in capabilities, false);
+    assert.equal(capabilities.copyPath, true);
     assert.equal(capabilities.create, true);
     for (const headers of [{ Host: `docs.example.test:${port}` }, { Forwarded: 'for=192.0.2.5' }]) {
         // Use raw HTTP so the supplied Host header reaches the server unchanged.
@@ -232,7 +233,7 @@ test('viewer capabilities do not expose the library path to local or remote clie
         assert.equal(response.statusCode, 200);
         const remote = JSON.parse(body);
         assert.equal(remote.libraryName, path.basename(root));
-        assert.deepEqual([remote.create, remote.rename, remote.move, remote.delete, remote.edit], [false, false, false, false, false]);
+        assert.deepEqual([remote.create, remote.rename, remote.move, remote.delete, remote.edit, remote.copyPath], [false, false, false, false, false, false]);
         assert.equal('copyPathBase' in remote, false, JSON.stringify(headers));
     }
 });
@@ -254,9 +255,9 @@ test('local management validates origin, paths, types, names, conflicts and nati
     const rename = (path, name) => service.post('rename', { path, name });
     const edit = path => service.post('edit', { path });
 
-    assert.deepEqual(await (await service.get('/api/capabilities')).json(), { create: true, rename: true, move: true, delete: true, edit: true, editorLabel: 'External editor', libraryName: path.basename(root) });
+    assert.deepEqual(await (await service.get('/api/capabilities')).json(), { create: true, rename: true, move: true, delete: true, edit: true, copyPath: true, editorLabel: 'External editor', libraryName: path.basename(root) });
     assert.deepEqual(await (await service.get('/api/capabilities', { headers: { 'X-Forwarded-For': '127.0.0.1' } })).json(),
-        { create: false, rename: false, move: false, delete: false, edit: false, editorLabel: 'External editor', libraryName: path.basename(root) });
+        { create: false, rename: false, move: false, delete: false, edit: false, copyPath: false, editorLabel: 'External editor', libraryName: path.basename(root) });
     for (const headers of [{ Origin: 'http://elsewhere.test' }, { Origin: '' }, { 'Sec-Fetch-Site': 'cross-site' }, { Forwarded: 'for=127.0.0.1' }]) {
         assert.equal((await service.post('create', { directory: '', type: 'file', name: 'forbidden' }, headers)).status, 403);
     }
@@ -273,6 +274,22 @@ test('local management validates origin, paths, types, names, conflicts and nati
     assert.equal((await service.get('/api/content?path=read-only.markdown')).status, 200);
     assert.equal((await edit('read-only.markdown')).status, 400);
     assert.equal((await rename('notes.txt', 'not-allowed')).status, 400);
+    const copy = (path, headers) => service.post('document-path', { path }, headers);
+    const validPath = await copy('read-only.markdown');
+    assert.equal(validPath.status, 200);
+    assert.equal(validPath.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await validPath.json(), {
+        absolutePath: await fs.realpath(path.join(root, 'read-only.markdown')),
+        workspaceRoot: await fs.realpath(root)
+    });
+    for (const headers of [{ Origin: 'http://elsewhere.test' }, { Forwarded: 'for=127.0.0.1' }]) {
+        assert.equal((await copy('read-only.markdown', headers)).status, 403);
+    }
+    assert.equal((await copy('read-only.markdown', { Cookie: '' })).status, 401);
+    for (const invalid of ['../external.md', '.md/hidden.md', 'notes.txt']) {
+        assert.equal((await copy(invalid)).status, 400);
+    }
+    assert.equal((await copy('link/external.md')).status, 403);
 
     for (const name of ['..', '.md', 'a/b', 'a\\b', 'x.md:stream', 'CON.md', 'LPT¹.md', 'notes.txt', 'bad.', ' trim']) {
         assert.equal((await create('', 'file', name)).status, 400, name);
@@ -455,6 +472,75 @@ test('restore requires the original parent, and a linked Recycle bin is rejected
     assert.equal(await fs.readFile(note, 'utf8'), '# Note');
 });
 
+test('images follow the Recycle bin while referenced files stay in place', async t => {
+    const root = await fixture(t);
+    const file = relative => path.join(root, relative);
+    const note = 'notes/guide.md';
+    const picture = 'notes/images/交付图 (2).png';
+    const attachment = 'notes/reference/spec/report.pdf';
+    const shared = 'notes/images/shared.png';
+    const unowned = 'notes/images/unreferenced.png';
+    const linked = 'notes/images/linked';
+    const source = '# Guide\n\n![Screenshot][photo]\n\n[Report](reference/spec/report.pdf?v=1#page=2)\n\n' +
+        '![Shared](images/shared.png)\n\n![Missing](images/already-deleted.png)\n\n' +
+        '![Linked file](images/linked/outside.png)\n\n`![Example](images/unreferenced.png)`\n\n[External](https://example.com/images/outside.png)\n\n' +
+        '[photo]: <./images/%E4%BA%A4%E4%BB%98%E5%9B%BE%20%282%29.png>\n';
+    for (const [target, content] of [[note, source], [picture, 'image'], [attachment, 'report'], [shared, 'shared'],
+        [unowned, 'unreferenced'], ['outside/outside.png', 'outside'], ['other.md', '![Used here too](/notes/images/shared.png)']]) {
+        await fs.mkdir(path.dirname(file(target)), { recursive: true });
+        await fs.writeFile(file(target), content);
+    }
+    await fs.symlink(file('outside'), file(linked), 'junction');
+    const service = await serve(t, root);
+    async function remove(path) {
+        const response = await service.post('delete', { path, type: 'file' });
+        assert.equal(response.status, 200, await response.clone().text());
+        return (await response.json()).id;
+    }
+    const id = await remove(note);
+    for (const relative of [note, picture]) await assert.rejects(fs.stat(file(relative)), { code: 'ENOENT' });
+    assert.equal(await fs.readFile(file(attachment), 'utf8'), 'report');
+    assert.equal(await fs.readFile(file(shared), 'utf8'), 'shared');
+    assert.equal(await fs.readFile(file(unowned), 'utf8'), 'unreferenced');
+    assert.equal(await fs.readFile(file('outside/outside.png'), 'utf8'), 'outside');
+    const restarted = await serve(t, root);
+    await fs.writeFile(file(picture), 'different file');
+    const conflict = await restarted.post('restore', { id });
+    assert.equal(conflict.status, 409);
+    assert.match((await conflict.json()).error, /different picture/);
+    assert.equal(await fs.readFile(file(picture), 'utf8'), 'different file');
+    await assert.rejects(fs.stat(file(note)), { code: 'ENOENT' });
+    await fs.unlink(file(picture));
+    assert.equal((await restarted.post('restore', { id })).status, 200);
+    assert.equal(await fs.readFile(file(note), 'utf8'), source);
+    assert.equal(await fs.readFile(file(picture), 'utf8'), 'image');
+    assert.equal(await fs.readFile(file(attachment), 'utf8'), 'report');
+
+    // Both files own the same sibling resource now. Either trashed document can be restored first.
+    await fs.writeFile(file('notes/other.md'), '![Used here too](images/shared.png)');
+    await fs.unlink(file('other.md'));
+    const first = await remove(note);
+    const second = await remove('notes/other.md');
+    await assert.rejects(fs.stat(file(shared)), { code: 'ENOENT' });
+    assert.equal((await restarted.post('restore', { id: first })).status, 200);
+    assert.equal((await restarted.post('restore', { id: second })).status, 200);
+    assert.equal(await fs.readFile(file(shared), 'utf8'), 'shared');
+
+    const purge = await remove(note);
+    const entry = file(`.md/trash/${purge}`);
+    const staged = path.join(entry, 'resources');
+    const stagedFiles = await fs.readdir(staged);
+    assert.equal(stagedFiles.length, 2);
+    await fs.unlink(path.join(staged, stagedFiles[0]));
+    await fs.writeFile(file(picture), 'new file at the original path');
+    assert.equal((await restarted.post('destroy', { id: purge })).status, 200);
+    await assert.rejects(fs.stat(entry), { code: 'ENOENT' });
+    assert.equal(await fs.readFile(file(attachment), 'utf8'), 'report');
+    assert.equal(await fs.readFile(file(picture), 'utf8'), 'new file at the original path');
+    assert.equal(await fs.readFile(file(shared), 'utf8'), 'shared');
+    assert.deepEqual(await (await restarted.get('/api/trash')).json(), []);
+});
+
 test('editor choices require a path for custom and do not fall back from an invalid override', async t => {
     const root = await fixture(t);
     await fs.writeFile(path.join(root, 'doc.md'), '# Note');
@@ -473,6 +559,12 @@ test('editor choices require a path for custom and do not fall back from an inva
     const configured = await serve(t, root, { config, editorPath: process.execPath, launchEditor: (...args) => launches.push(args) });
     assert.equal((await configured.post('edit', { path: 'doc.md' })).status, 200);
     assert.deepEqual(launches, [[process.execPath, path.join(await fs.realpath(root), 'doc.md')]]);
+    const failing = await serve(t, root, { config, editorPath: process.execPath, launchEditor: async () => {
+        throw new Error('Native editor could not start');
+    } });
+    const launchFailure = await failing.post('edit', { path: 'doc.md' });
+    assert.equal(launchFailure.status, 503);
+    assert.match((await launchFailure.json()).error, /Could not launch the external editor/);
     assert.equal(await resolveEditor(process.execPath), process.execPath);
     await assert.rejects(resolveEditor('Typora.exe'), /absolute path/);
     await assert.rejects(resolveEditor(missing), /was not found/);

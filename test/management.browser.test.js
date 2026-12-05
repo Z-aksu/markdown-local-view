@@ -46,7 +46,8 @@ async function checkSidebarActions(page, libraryName, touch = false) {
     assert.equal(await title.getAttribute('title'), libraryName);
     const titleBox = await title.boundingBox();
     assert.ok(titleBox.width > 0, 'the title has room to display');
-    for (const label of ['New folder', 'New Markdown file', 'Collapse sidebar']) {
+    const labels = touch ? ['New folder', 'New Markdown file', 'Collapse sidebar'] : ['New folder', 'New Markdown file'];
+    for (const label of labels) {
         const button = heading.getByRole('button', { name: label, exact: true });
         // Read related rectangles in the same layout pass, even if a resize is settling.
         const { box, title, row } = await button.evaluate(el => {
@@ -135,7 +136,10 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         assert.equal(await folder.getAttribute('aria-expanded'), 'true');
         assert.equal(await folder.getAttribute('aria-current'), null);
         await page.getByRole('link', { name: nestedFile, exact: true }).waitFor();
-        assert.equal(await page.locator('#file-tree .file .tree-controls').count(), 0);
+        await page.getByRole('button', { name: `Actions for ${nestedFile}`, exact: true }).click();
+        const actions = page.getByRole('menu', { name: `Actions for ${nestedFile}` });
+        assert.deepEqual(await actions.getByRole('menuitem').allTextContents(), ['Share document']);
+        await page.keyboard.press('Escape');
         await folder.press('Enter');
         assert.equal(await folder.getAttribute('aria-expanded'), 'false');
         assert.equal(await folder.getAttribute('aria-current'), null);
@@ -143,6 +147,7 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         const reading = page.getByRole('link', { name: nestedFile, exact: true });
         await reading.click();
         await page.locator('#markdown-content').getByRole('heading', { name: 'Nested document', exact: true }).click();
+        await page.getByRole('tab', { name: nestedFile }).hover();
         const appearance = row => row.evaluate(el => {
             const { boxShadow, backgroundColor, color } = getComputedStyle(el);
             return [boxShadow, backgroundColor, color];
@@ -155,7 +160,7 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         }
     });
 
-    await t.test('read-only mobile file rows keep a full touch target without inline controls', async st => {
+    await t.test('read-only mobile file rows keep separate touch targets for opening and sharing', async st => {
         const page = await newPage(st, { viewport: { width: 360, height: 730 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
         await page.goto(readOnlyUrl);
         await page.getByRole('button', { name: 'Open document menu' }).tap();
@@ -164,9 +169,84 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         await file.waitFor();
         const box = await file.boundingBox();
         assert.ok(box.width >= 44 && box.height >= 44);
-        assert.equal(await page.locator('#file-tree .file .tree-controls').count(), 0);
+        const actions = page.getByRole('button', { name: `Actions for ${nestedFile}`, exact: true });
+        const actionsBox = await actions.boundingBox();
+        assert.ok(actionsBox.width >= 44 && actionsBox.height >= 44);
         await file.tap();
         await page.locator('#markdown-content').getByRole('heading', { name: 'Nested document', exact: true }).waitFor();
+    });
+
+    await t.test('copies the exact path of the file or tab whose menu was opened', async st => {
+        const page = await newPage(st, { viewport: { width: 1200, height: 800 }, reducedMotion: 'reduce' });
+        await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+        await openLibrary(page, `${enabledUrl}/#file/start.md`);
+        await page.locator('#new-root-file').waitFor();
+        await page.getByRole('button', { name: nestedDir, exact: true }).click();
+        const fileMenu = page.getByRole('button', { name: `Actions for ${nestedFile}`, exact: true });
+        const expectedPath = await fs.realpath(path.join(root, nestedDir, nestedFile));
+        const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+        const copy = page.getByRole('menuitem', { name: 'Copy absolute path', exact: true });
+        const active = page.locator('#tabs .tab.active');
+
+        await fileMenu.click();
+        await copy.click();
+        await page.locator('#library-status').getByText('Absolute path copied.', { exact: true }).waitFor();
+        assert.equal(await clipboard(), expectedPath);
+        assert.equal(await active.getAttribute('data-path'), 'start.md');
+        assert.equal(await page.getByRole('tab', { name: nestedFile }).count(), 0);
+
+        await fileMenu.click();
+        const [shared] = await Promise.all([page.context().waitForEvent('page'),
+            page.getByRole('menuitem', { name: 'Share document', exact: true }).click()]);
+        await shared.getByRole('heading', { name: 'Nested document' }).waitFor();
+        assert.equal(new URL(shared.url()).searchParams.get('path'), `${nestedDir}/${nestedFile}`);
+        assert.equal(await active.getAttribute('data-path'), 'start.md');
+        await shared.close();
+
+        await page.getByRole('link', { name: nestedFile, exact: true }).click();
+        await page.getByRole('tab', { name: 'start.md' }).click();
+        await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
+        await page.evaluate(() => navigator.clipboard.writeText('previous clipboard value'));
+        await page.getByRole('tab', { name: nestedFile }).click({ button: 'right' });
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(async expected => await navigator.clipboard.readText() === expected, expectedPath);
+        assert.equal(await active.getAttribute('data-path'), 'start.md');
+        assert.equal(await page.getByRole('tab', { name: nestedFile }).evaluate(tab => tab === document.activeElement), true);
+    });
+
+    await t.test('opens Codex for the chosen file with the running document library as workspace', async st => {
+        const page = await newPage(st, { viewport: { width: 1200, height: 800 } });
+        await openLibrary(page, `${enabledUrl}/#file/start.md`);
+        await page.locator('#new-root-file').waitFor();
+        await page.getByRole('button', { name: nestedDir, exact: true }).click();
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('Page.enable');
+        const action = page.getByRole('menuitem', { name: 'Open in Codex', exact: true });
+        const expectedRoot = await fs.realpath(root);
+        const expectedPath = await fs.realpath(path.join(root, nestedDir, nestedFile));
+        const checkLink = async () => {
+            const [[{ url }]] = await Promise.all([
+                once(cdp, 'Page.frameRequestedNavigation', { signal: AbortSignal.timeout(8000) }),
+                action.click()
+            ]);
+            const link = new URL(url);
+            assert.equal(link.protocol, 'codex:');
+            assert.equal(link.host, 'threads');
+            assert.equal(link.pathname, '/new');
+            assert.equal(link.hash, '');
+            assert.equal(link.searchParams.get('path'), expectedRoot);
+            assert.equal(link.searchParams.get('prompt'), expectedPath);
+            assert.equal(await page.locator('#tabs .tab.active').getAttribute('data-path'), 'start.md');
+        };
+
+        await page.getByRole('button', { name: `Actions for ${nestedFile}`, exact: true }).click();
+        await checkLink();
+        await page.getByRole('link', { name: nestedFile, exact: true }).click();
+        const tab = page.getByRole('tab', { name: nestedFile });
+        await page.getByRole('tab', { name: 'start.md' }).click();
+        await tab.press('Shift+F10');
+        await checkLink();
     });
 
     await t.test('sidebar keeps a readable fallback when metadata is unavailable', async st => {
@@ -504,13 +584,15 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         await tree.getByRole('link', { name: 'Readme.md', exact: true }).waitFor();
         assert.equal(await tree.getByRole('button', { name: 'Empty folder', exact: true }).count(), 1);
         assert.equal(await tree.locator('[data-path="Guide/Images"]').count(), 0);
-        assert.equal(await tree.getByRole('button', { name: 'Edit Readme.md in Typora', exact: true }).count(), 1);
+        await tree.getByRole('button', { name: 'Actions for Readme.md', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Copy absolute path', exact: true }).waitFor();
+        await page.keyboard.press('Escape');
         await page.waitForFunction(() => document.querySelector('#markdown-content img[alt="Reference diagram"]')?.naturalWidth === 20);
         await page.getByRole('searchbox', { name: 'Search documents' }).fill('Ignored note');
         assert.equal(await tree.getByRole('link', { name: 'Ignored note.md' }).count(), 0);
     });
 
-    await t.test('desktop creates, renames nested items, retains open tabs and opens external editor', async st => {
+    await t.test('desktop creates and edits a blank document, renames nested items, and retains open tabs', async st => {
         const page = await newPage(st, { locale: 'zh-CN', viewport: { width: 1200, height: 800 } });
         await openLibrary(page, `${enabledUrl}/#file/start.md`);
         await page.getByRole('heading', { name: 'Starting document' }).waitFor();
@@ -541,32 +623,42 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         assert.equal(await modal.locator('#library-dialog-location').textContent(), `${libraryName} / 数学笔记`);
         await setName('逻辑 & 真值表');
         const docName = '逻辑 & 真值表.md';
+        const docPath = path.join(root, '数学笔记', docName);
         await page.getByRole('link', { name: docName, exact: true }).waitFor();
         await page.waitForURL(url => decodeURIComponent(url.hash) === `#file/数学笔记/${docName}`);
+        const preview = page.locator('#markdown-content');
+        await preview.getByRole('heading', { name: 'Start writing this document', exact: true }).waitFor();
+        assert.ok(!(await preview.innerText()).includes(docName));
+        assert.equal(await fs.readFile(docPath, 'utf8'), '');
+        const readOnly = await newPage(st, { viewport: { width: 1200, height: 800 } });
+        await readOnly.goto(`${readOnlyUrl}/#file/${encodeURIComponent('数学笔记')}/${encodeURIComponent(docName)}`);
+        await readOnly.getByRole('heading', { name: 'This document is empty', exact: true }).waitFor();
+        assert.equal(await readOnly.getByRole('button', { name: 'Edit document', exact: true }).count(), 0);
+        await readOnly.close();
         await page.getByRole('button', { name: 'Close document 索引.md', exact: true }).click();
-        await page.getByRole('button', { name: `Edit ${docName} in external editor`, exact: true }).click();
-        await page.getByRole('status').filter({ hasText: 'Editor launched' }).waitFor();
-        assert.deepEqual(calls, [[process.execPath, path.join(await fs.realpath(root), '数学笔记', docName)]]);
-        assert.equal(await page.locator('[contenteditable]').count(), 0);
+        await preview.getByRole('button', { name: 'Edit document', exact: true }).press('Enter');
+        await page.getByRole('textbox', { name: 'Markdown editor', exact: true }).waitFor();
+        await page.getByRole('button', { name: 'Exit editing', exact: true }).click();
+        await preview.getByRole('heading', { name: 'Start writing this document', exact: true }).waitFor();
+        assert.deepEqual(calls, []);
 
         const startRow = page.locator('.tree-item[data-path="start.md"]');
-        const rowEdit = startRow.getByRole('button', { name: 'Edit start.md in external editor', exact: true });
-        assert.equal(await rowEdit.getAttribute('title'), 'Open in external editor');
-        assert.deepEqual(await startRow.locator('.tree-controls > button').evaluateAll(buttons => buttons.map(button => button.className.split(' ').at(-1))),
-            ['tree-edit', 'tree-actions']);
+        const startActions = startRow.getByRole('button', { name: 'Actions for start.md' });
+        assert.equal(await startRow.locator('.tree-controls > button').count(), 1);
         await page.getByRole('button', { name: nestedDir, exact: true }).click();
         await page.getByRole('link', { name: nestedFile, exact: true }).waitFor();
-        assert.equal(await page.locator('[data-path$=".markdown"] .tree-edit').count(), 0);
-        const request = page.waitForResponse(response => response.url().endsWith('/api/manage/edit'));
-        await rowEdit.press('Enter');
-        assert.equal((await request).status(), 200);
-        assert.deepEqual(calls.at(-1), [process.execPath, path.join(await fs.realpath(root), 'start.md')]);
+        await page.getByRole('button', { name: `Actions for ${nestedFile}`, exact: true }).click();
+        assert.equal(await page.getByRole('menuitem', { name: 'Open in external editor' }).count(), 0);
+        await page.keyboard.press('Escape');
+        await startActions.press('Enter');
+        await page.getByRole('menuitem', { name: 'Copy absolute path', exact: true }).waitFor();
+        await page.keyboard.press('Escape');
         assert.equal(decodeURIComponent(new URL(page.url()).hash), `#file/数学笔记/${docName}`);
         assert.equal(await page.locator('.tab[role="tab"][aria-selected="true"]').getAttribute('data-path'), `数学笔记/${docName}`);
 
-        await fs.writeFile(path.join(root, '数学笔记', docName), '# Edited outside\n\n$\\forall x \\, (P(x) \\implies Q(x))$');
-        await page.reload();
+        await fs.writeFile(docPath, '# Edited outside\n\n$\\forall x \\, (P(x) \\implies Q(x))$');
         await page.getByRole('heading', { name: 'Edited outside' }).waitFor();
+        assert.equal(await preview.locator('.blank-document').count(), 0);
         await page.locator('#markdown-content .katex').waitFor();
         await page.getByRole('button', { name: `Actions for ${docName}` }).click();
         await page.getByRole('menuitem', { name: 'Rename file', exact: true }).click();
@@ -594,21 +686,19 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         await openLibrary(page, `${enabledUrl}/#file/start.md`);
         await page.getByRole('button', { name: 'Open document menu' }).tap();
         await checkSidebarActions(page, libraryName, true);
-        const edit = page.getByRole('button', { name: 'Edit start.md in external editor', exact: true });
         const actions = page.getByRole('button', { name: 'Actions for start.md', exact: true });
-        const editBox = await edit.boundingBox();
         const nameBox = await page.locator('[data-path="start.md"] .item-text').boundingBox();
-        assert.ok(editBox.width >= 44 && editBox.height >= 44);
-        assert.ok(nameBox.width > 0 && nameBox.x + nameBox.width <= editBox.x, 'the file name does not overlap its edit button');
         const actionsBox = await actions.boundingBox();
         assert.ok(actionsBox.width >= 44 && actionsBox.height >= 44);
-        assert.ok(editBox.x + editBox.width <= actionsBox.x, 'the remaining touch targets do not overlap');
-        assert.equal(await page.locator('[data-path="start.md"] .tree-controls > button').count(), 2);
-        const request = page.waitForResponse(response => response.url().endsWith('/api/manage/edit'));
-        await edit.tap();
-        assert.equal((await request).status(), 200);
-        await page.getByRole('status').filter({ hasText: 'Editor launched' }).waitFor();
-        assert.equal(await page.getByRole('button', { name: 'Collapse sidebar' }).getAttribute('aria-expanded'), 'true');
+        assert.ok(nameBox.width > 0 && nameBox.x + nameBox.width <= actionsBox.x, 'the file name does not overlap its menu button');
+        assert.equal(await page.locator('[data-path="start.md"] .tree-controls > button').count(), 1);
+        await actions.tap();
+        const copyPath = page.getByRole('menuitem', { name: 'Copy absolute path', exact: true });
+        await copyPath.waitFor();
+        assert.ok((await copyPath.boundingBox()).height >= 44);
+        await actions.tap();
+        await copyPath.waitFor({ state: 'hidden' });
+        assert.equal(await page.locator('#file-sidebar-toggle').getAttribute('aria-expanded'), 'true');
         await page.getByRole('button', { name: 'New folder', exact: true }).tap();
         const modal = page.getByRole('dialog', { name: 'New folder' });
         const box = await modal.boundingBox();
@@ -699,6 +789,27 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         });
         assert.ok(scrollChanged, 'the fixture has enough rows to exercise menu dismissal on scroll');
         await menu.waitFor({ state: 'hidden' });
+
+        await page.getByRole('link', { name: 'Touch fixture 0.md', exact: true }).tap();
+        const edit = page.getByRole('button', { name: 'Edit document', exact: true });
+        await edit.waitFor();
+        const pencil = await edit.boundingBox();
+        assert.ok(pencil.width >= 44 && pencil.height >= 44 && pencil.y > 640);
+        await edit.tap();
+        const back = page.getByRole('button', { name: 'Exit editing', exact: true });
+        await back.waitFor();
+        const exit = await back.boundingBox();
+        const toolbar = await page.locator('.content-toolbar').boundingBox();
+        assert.equal(exit.x + exit.width, toolbar.x + toolbar.width);
+        assert.ok(exit.y < pencil.y);
+        assert.ok(exit.width >= 44 && exit.height >= 44);
+        const editor = page.getByRole('textbox', { name: 'Markdown editor', exact: true });
+        await editor.press('End');
+        await page.keyboard.insertText(' saved by touch');
+        await back.tap();
+        await page.getByRole('button', { name: 'Save and leave', exact: true }).tap();
+        await page.getByRole('heading', { name: 'Touch fixture saved by touch', exact: true }).waitFor();
+        assert.equal(await fs.readFile(path.join(root, 'Touch fixture 0.md'), 'utf8'), '# Touch fixture saved by touch');
     });
 
     await t.test('moving to the Recycle bin needs no confirmation, but permanent deletion does', async st => {
@@ -720,8 +831,9 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         const trigger = page.getByRole('button', { name: `Actions for ${doc}` });
         await trigger.press('Enter');
         const fileActions = page.getByRole('menu', { name: `Actions for ${doc}` });
-        assert.equal(await fileActions.getByRole('menuitem').count(), 3);
-        assert.equal(await fileActions.getByRole('menuitem', { name: 'Rename file', exact: true })
+        assert.deepEqual(await fileActions.getByRole('menuitem').allTextContents(),
+            ['Open in Codex', 'Copy absolute path', 'Share document', 'Rename file', 'Move to…', 'Move to Recycle bin']);
+        assert.equal(await fileActions.getByRole('menuitem', { name: 'Open in Codex', exact: true })
             .evaluate(el => el === document.activeElement), true);
         assert.equal(await fs.readFile(path.join(root, doc), 'utf8'), '# Delete document');
         await page.keyboard.press('End');
@@ -791,7 +903,7 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         await mobileSettings.tap();
         await mobile.keyboard.press('Escape');
         assert.equal(await mobileSettings.getAttribute('aria-expanded'), 'false');
-        assert.equal(await mobile.locator('#mobile-menu-toggle').getAttribute('aria-expanded'), 'true');
+        assert.equal(await mobile.locator('#file-sidebar-toggle').getAttribute('aria-expanded'), 'true');
         await mobileSettings.tap();
         await mobile.getByRole('button', { name: 'Recycle bin' }).tap();
         const mobileBin = mobile.getByRole('dialog', { name: 'Recycle bin' });
@@ -833,25 +945,137 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         assert.equal(nativeDialogs, 0);
     });
 
-    await t.test('only the sidebar pencil opens a Markdown file in VS Code', async st => {
+    await t.test('Recycle bin keeps its header visible and clears only the confirmed items', async st => {
+        const root = path.join(workspace, 'Empty recycle bin test');
+        const files = Array.from({ length: 9 }, (_, index) => `Note ${index + 1}.md`);
+        const folder = 'Attachments';
+        await fs.mkdir(path.join(root, folder), { recursive: true });
+        await fs.writeFile(path.join(root, folder, 'keep.txt'), 'Sample attachment');
+        await fs.mkdir(path.join(root, 'images'));
+        await fs.writeFile(path.join(root, 'images', 'report.png'), 'Image bytes');
+        await fs.writeFile(path.join(root, folder, 'report.pdf'), 'Attachment bytes');
+        for (const file of [...files, 'Later.md', 'Keep.md']) {
+            await fs.writeFile(path.join(root, file), file === files[0]
+                ? '# Test document\n\n![Report](images/report.png)\n\n[Report](Attachments/report.pdf)'
+                : '# Test document');
+        }
+        const url = await serve(st, root);
+        const page = await newPage(st, { viewport: { width: 320, height: 454 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+        await openLibrary(page, url);
+        const moveToTrash = async (file, type = 'file') => {
+            const response = await page.request.post(`${url}/api/manage/delete`, { data: { path: file, type }, headers: { Origin: url } });
+            assert.equal(response.status(), 200);
+            return (await response.json()).id;
+        };
+        const ids = [];
+        for (const file of files) ids.push(await moveToTrash(file));
+        await assert.rejects(fs.stat(path.join(root, 'images', 'report.png')), { code: 'ENOENT' });
+        assert.equal(await fs.readFile(path.join(root, folder, 'report.pdf'), 'utf8'), 'Attachment bytes');
+        ids.push(await moveToTrash(folder, 'directory'));
+        await page.getByRole('button', { name: 'Open document menu' }).tap();
+        await page.getByRole('button', { name: 'Settings', exact: true }).tap();
+        await page.getByRole('button', { name: 'Recycle bin', exact: true }).tap();
+        const bin = page.getByRole('dialog', { name: 'Recycle bin', exact: true });
+        const clear = bin.getByRole('button', { name: 'Empty Recycle bin', exact: true });
+        const title = bin.getByRole('heading', { name: 'Recycle bin', exact: true });
+        const headerOffset = () => title.evaluate(el => el.getBoundingClientRect().top - el.closest('dialog').getBoundingClientRect().top);
+        const body = bin.locator('.trash-scroll');
+        await body.locator('.trash-item').last().waitFor();
+        const before = await headerOffset();
+        await body.evaluate(el => { el.scrollTop = el.scrollHeight; });
+        assert.ok(await body.evaluate(el => el.scrollTop > 0));
+        assert.equal(await headerOffset(), before);
+        assert.ok(await clear.evaluate(el => {
+            const { x, y, width, height } = el.getBoundingClientRect();
+            return width >= 44 && height >= 44 && el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }));
+
+        const requested = [];
+        let failOnce = true;
+        await page.route('**/api/manage/destroy', route => {
+            const { id } = route.request().postDataJSON();
+            requested.push(id);
+            if (id === ids[0] && failOnce) {
+                failOnce = false;
+                return route.fulfill({ status: 503, json: { error: 'Could not delete this item' } });
+            }
+            return route.continue();
+        });
+        const confirmation = page.getByRole('dialog', { name: 'Empty the Recycle bin?' });
+        await clear.tap();
+        await confirmation.getByText(/all listed items \(10\)/).waitFor();
+        const cancel = confirmation.getByRole('button', { name: 'Cancel' });
+        assert.equal(await cancel.evaluate(el => el === document.activeElement), true);
+        await page.keyboard.press('Escape');
+        await confirmation.waitFor({ state: 'hidden' });
+        assert.deepEqual(requested, []);
+        await page.waitForFunction(() => document.activeElement?.classList.contains('trash-clear'));
+
+        await clear.tap();
+        const laterId = await moveToTrash('Later.md');
+        const confirm = confirmation.getByRole('button', { name: 'Empty Recycle bin', exact: true });
+        await confirm.tap();
+        await confirmation.waitFor({ state: 'hidden' });
+        await bin.getByRole('alert').getByText('Permanent deletion failed for 1 of the items. You can retry.').waitFor();
+        assert.deepEqual(new Set(requested), new Set(ids));
+        assert.deepEqual((await fs.readdir(path.join(root, '.md', 'trash'))).sort(), [ids[0], laterId].sort());
+        assert.equal(await bin.locator('.trash-item').count(), 2);
+        const staged = path.join(root, '.md', 'trash', ids[0], 'resources');
+        const assets = await fs.readdir(staged);
+        assert.equal(assets.length, 1);
+        await fs.unlink(path.join(staged, assets[0]));
+        await clear.tap();
+        await confirm.tap();
+        await bin.getByRole('status').getByText('The Recycle bin was emptied.', { exact: true }).waitFor();
+        assert.equal(await clear.isDisabled(), true);
+        assert.deepEqual(await fs.readdir(path.join(root, '.md', 'trash')), []);
+        assert.equal(await fs.readFile(path.join(root, 'Keep.md'), 'utf8'), '# Test document');
+    });
+
+    await t.test('sidebar and tab actions offer online editing through the document button', async st => {
         const config = { ...await loadWorkspaceConfig(root), language: 'zh-CN', editor: { app: 'vscode' } };
         const url = await serve(st, root, { config });
         const page = await newPage(st, { viewport: { width: 1120, height: 720 } });
         await page.route('**/api/manage/edit', route => route.fulfill({ json: { ok: true } }));
-        await openLibrary(page, `${url}/#file/start.md`);
+        const requests = [];
+        page.on('request', request => {
+            if (request.url().endsWith('/api/manage/edit')) requests.push(request.postDataJSON());
+        });
+        await openLibrary(page, url);
+        const file = page.getByRole('link', { name: 'start.md', exact: true });
+        await page.locator('#new-root-file').waitFor();
+        assert.equal(await file.getAttribute('title'), 'start.md');
+        await file.dblclick();
         await page.getByRole('heading', { name: 'Starting document' }).waitFor();
-        const toolbar = page.locator('.content-toolbar');
-        assert.equal(await toolbar.locator('#external-edit').count(), 0);
-        assert.equal(await toolbar.getByRole('button', { name: /编辑/ }).count(), 0);
-        const row = page.locator('#file-tree').getByRole('button', { name: '用 VS Code 编辑：start.md', exact: true });
-        await row.waitFor();
-        assert.equal(await row.getAttribute('title'), '用 VS Code 编辑');
-        const response = page.waitForResponse('**/api/manage/edit');
-        await row.click();
-        const request = (await response).request();
-        assert.equal(request.method(), 'POST');
-        assert.deepEqual(request.postDataJSON(), { path: 'start.md' });
+        assert.deepEqual(requests, []);
+        const edit = page.getByRole('button', { name: '编辑文档', exact: true });
+        await edit.click();
+        await page.getByRole('textbox', { name: 'Markdown 编辑器', exact: true }).waitFor();
+        await page.getByRole('button', { name: '退出编辑', exact: true }).click();
+        await edit.waitFor();
         assert.equal(await page.evaluate(() => window.location.hash), '#file/start.md');
+        await page.getByRole('button', { name: '操作：start.md', exact: true }).click();
+        await page.getByRole('menuitem', { name: '复制绝对路径' }).waitFor();
+        assert.equal(await page.getByRole('menuitem', { name: /编辑器|VS Code|Typora/ }).count(), 0);
+        await page.keyboard.press('Escape');
+
+        await page.getByRole('button', { name: nestedDir, exact: true }).click();
+        await page.getByRole('link', { name: nestedFile, exact: true }).click();
+        const currentTab = page.getByRole('tab', { name: nestedFile });
+        await currentTab.waitFor();
+        const startTab = page.getByRole('tab', { name: 'start.md' });
+        await startTab.press('Shift+F10');
+        await page.getByRole('menuitem', { name: '复制绝对路径' }).waitFor();
+        assert.equal(await page.getByRole('menuitem', { name: /编辑器|VS Code|Typora/ }).count(), 0);
+        await page.keyboard.press('Escape');
+        assert.equal(await currentTab.getAttribute('aria-selected'), 'true');
+
+        await page.setViewportSize({ width: 680, height: 720 });
+        await page.getByRole('button', { name: '打开文档菜单' }).click();
+        await file.click();
+        assert.equal(await page.locator('#file-sidebar-toggle').getAttribute('aria-expanded'), 'false');
+        assert.equal(await startTab.getAttribute('aria-selected'), 'true');
+        assert.deepEqual(requests, []);
     });
 
     await t.test('Chinese desktop UI localizes document actions and errors without changing Markdown', async st => {
@@ -879,10 +1103,10 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         await page.getByRole('heading', { name: 'Original heading' }).waitFor();
         await page.locator('#markdown-content .katex').waitFor();
         assert.equal(await page.getByRole('button', { name: `关闭文档：${file}`, exact: true }).count(), 1);
-        const rowEdit = sidebar.getByRole('button', { name: `用外部编辑器打开：${file}`, exact: true });
+        await sidebar.getByRole('button', { name: `操作：${file}`, exact: true }).click();
         if (process.env.MD_VIEW_UI_ROW_EDIT_SCREENSHOT) await page.screenshot({ path: process.env.MD_VIEW_UI_ROW_EDIT_SCREENSHOT });
-        await rowEdit.click();
-        await page.locator('#library-status').getByText(/请用 --editor-path 指定自定义编辑器/).waitFor();
+        await page.getByRole('menuitem', { name: '复制绝对路径', exact: true }).waitFor();
+        await page.keyboard.press('Escape');
         const newFile = sidebar.getByRole('button', { name: '新建 Markdown', exact: true });
         assert.equal(await newFile.getAttribute('title'), '新建 Markdown');
         await newFile.click();
@@ -933,7 +1157,7 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
                     const messages = JSON.parse(json);
                     assert.equal(messages.confirmDestroy, '确认永久删除');
                     assert.equal(messages.settings, '设置');
-                    assert.equal(messages.destroyFileWarning, '文件删除后无法恢复。');
+                    assert.equal(messages.destroyFileWarning, '永久删除后，文档和随它移入回收站的图片均无法恢复。');
                     delete messages.settings;
                     delete messages.confirmDestroy;
                     delete messages.destroyFileWarning;
@@ -959,7 +1183,7 @@ test('document management UI in Chromium: read-only, desktop workflows and mobil
         await destroy.tap();
         const confirmation = mobile.getByRole('dialog', { name: '确认永久删除' });
         await confirmation.getByText(file, { exact: true }).waitFor();
-        await confirmation.getByText('文件删除后无法恢复。', { exact: true }).waitFor();
+        await confirmation.getByText('永久删除后，文档和随它移入回收站的图片均无法恢复。', { exact: true }).waitFor();
         if (process.env.MD_VIEW_UI_ZH_SCREENSHOTS) {
             await mobile.screenshot({ path: path.join(process.env.MD_VIEW_UI_ZH_SCREENSHOTS, 'zh-trash-confirmation-mobile.png') });
         }

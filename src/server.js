@@ -6,6 +6,7 @@ const path = require('path');
 const { marked, Marked } = require('marked');
 const { createMathExtensions, mathHooks } = require('./markdown-math.mjs');
 const { isMarkdownFile } = require('./markdown-file');
+const { attachmentPath, attachmentKind, displayResourcePath, localFileReference } = require('./editor-contract.mjs');
 const open = require('open');
 const { DEFAULT_CONFIG, isConfigPath, loadSigningKey, loadWorkspaceConfig } = require('./workspace-config');
 const { canManage, installManagement, isLocalRequest } = require('./document-management');
@@ -91,11 +92,15 @@ function imageAltText(tokens) {
     }).join('');
 }
 
-function createMarkdownRenderer(documentPath, assetUrl, { allowDocument = () => true, allowExternal = () => true } = {}) {
+function createMarkdownRenderer(documentPath, assetUrl, {
+    allowDocument = () => true, allowExternal = () => true, showUnavailablePaths = true
+} = {}) {
     const renderer = new marked.Renderer();
     const usedHeadingIds = new Set();
     const nextHeadingSuffix = new Map();
     renderer.html = token => escapeHtml(token.raw ?? token.text ?? '');
+    // Retain the soft break in textContent for heading IDs and the editor's scroll anchors.
+    renderer.br = ({ raw }) => /^ ?\n/.test(raw) ? '<br>\n' : '<br>';
 
     renderer.image = token => {
         let href = token.href;
@@ -107,7 +112,7 @@ function createMarkdownRenderer(documentPath, assetUrl, { allowDocument = () => 
             const { pathname, suffix } = splitHref(href);
             const assetPath = resolveDocumentPath(documentPath, decodeUrlComponent(pathname));
             if (!pathname || !assetPath) return '';
-            href = assetUrl(assetPath, suffix);
+            href = assetUrl(assetPath, suffix, 'image');
             if (!href) return '';
         }
         const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
@@ -117,24 +122,33 @@ function createMarkdownRenderer(documentPath, assetUrl, { allowDocument = () => 
     renderer.link = function (token) {
         let href = token.href;
         const label = this.parser.parseInline(token.tokens);
-        if (!href) return label;
+        if (!href) return /\(<>\)$/.test(token.raw)
+            ? `<span class="md-attachment md-attachment--${attachmentKind(token.text)}" data-unresolved-resource>${label}</span>` : label;
+        const attachment = attachmentPath(href);
+        const style = attachment ? ` class="md-attachment md-attachment--${attachmentKind(attachment)}"` : '';
+        const path = attachment ? escapeHtml(displayResourcePath(href)) : '';
+        const pathHint = path ? ` data-resource-path="${path}" aria-description="${path}"` : '';
+        const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
+        const unavailable = () => attachment
+            ? `<span${style}${showUnavailablePaths && pathHint ? ` tabindex="0"${pathHint}${title}` : ''}>${label}</span>` : label;
+        if (localFileReference(href)) return unavailable();
         if (href.startsWith('#')) {
             href = documentFragment(documentPath, href);
         } else if (isExternalHref(href)) {
-            if (!allowExternal(href)) return label;
+            if (!allowExternal(href)) return unavailable();
         } else {
             if (!isLocalHref(href)) return label;
             const { pathname, suffix } = splitHref(href);
             const target = resolveDocumentPath(documentPath, decodeUrlComponent(pathname));
-            if (!target) return label;
+            if (!target) return unavailable();
             const { hash } = splitSuffix(suffix);
-            href = isMarkdownFile(target)
+            href = isMarkdownFile(target) && !attachment
                 ? (allowDocument(target) ? documentFragment(target, hash) : null)
-                : assetUrl(target, suffix);
-            if (!href) return label;
+                : assetUrl(target, suffix, 'link');
+            if (!href) return unavailable();
         }
-        const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
-        return `<a href="${escapeHtml(href)}"${title}>${label}</a>`;
+        const download = attachment && !isExternalHref(href) ? ' download' : '';
+        return `<a href="${escapeHtml(href)}"${style}${pathHint}${title}${download}>${label}</a>`;
     };
 
     renderer.heading = function ({ tokens, depth }) {
@@ -180,8 +194,21 @@ const markdown = new Marked({ extensions: createMathExtensions(escapeHtml), hook
 function renderMarkdown(content, documentPath, assetUrl = (target, suffix) => `/assets/${encodeAssetPath(target)}${suffix}`, linkPolicy) {
     return markdown.parse(String(content).replace(/^\uFEFF/, ''), {
         gfm: true,
+        breaks: true,
         renderer: createMarkdownRenderer(documentPath, assetUrl, linkPolicy)
     });
+}
+
+function referencedAssets(source, documentPath, { includeDocumentLinks = false, imagesOnly = false } = {}) {
+    const paths = new Set();
+    renderMarkdown(source, documentPath, (target, _suffix, type) => {
+        if (!imagesOnly || type === 'image') paths.add(target);
+        return '';
+    }, { allowDocument: target => {
+        if (includeDocumentLinks) paths.add(target);
+        return false;
+    } });
+    return paths;
 }
 
 // Helper to get file tree. Directories without Markdown descendants are omitted,
@@ -364,7 +391,8 @@ function folderSharing(app, rootPath, config, key) {
                 return `/api/shared/folder/asset?${query}${splitSuffix(suffix).hash}`;
             }, {
                 allowDocument: target => documentInFolder(folder, target),
-                allowExternal: href => allowFolderExternalUrl(href, hostname)
+                allowExternal: href => allowFolderExternalUrl(href, hostname),
+                showUnavailablePaths: false
             });
             return res.json({ html });
         } catch { return unavailable(res); }
@@ -504,7 +532,7 @@ function createApp(targetDir = process.cwd(), options = {}) {
                 if (notModified(req, res, sharedRevision)) return;
                 const html = renderMarkdown(bytes.toString('utf8'), documentPath, (target, suffix) => publicAsset(target)
                     ? `/api/shared/asset?${new URLSearchParams({ path: target, token: assetToken(target) })}${splitSuffix(suffix).hash}`
-                    : null);
+                    : null, { showUnavailablePaths: false });
                 return res.json({ html });
             } catch {
                 return unavailable();
@@ -545,7 +573,7 @@ function createApp(targetDir = process.cwd(), options = {}) {
     }
     app.get('/api/share-folder-link', createFolderLink);
     installAssistant(app, options.assistant, auth);
-    installManagement(app, rootPath, config, options, auth, preview);
+    installManagement(app, rootPath, config, options, auth, preview, referencedAssets, renderMarkdown);
 
     // Keep asset URLs relative to the selected directory, including for paths
     // containing encoded separators or symlinks.

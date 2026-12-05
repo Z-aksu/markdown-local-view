@@ -201,7 +201,7 @@ test('reader quality in a real browser', { timeout: 90_000 }, async t => {
         await page.getByRole('button', { name: 'Open document menu' }).click();
         await page.getByRole('button', { name: 'file', exact: true }).click();
         await page.getByRole('link', { name: /100% #中文/ }).click();
-        assert.equal(await page.locator('#mobile-menu-toggle').getAttribute('aria-expanded'), 'false');
+        assert.equal(await page.locator('#file-sidebar-toggle').getAttribute('aria-expanded'), 'false');
         assert.equal(await page.locator('#sidebar').evaluate(node => node.inert), true);
         const image = article(page).getByRole('button', { name: /^图片 \$不渲染\$/ });
         await image.waitFor();

@@ -22,6 +22,7 @@ function installAssistant(app, assistant, auth) {
     const route = action => (req, res, next) => Promise.resolve().then(() => action(req, res)).catch(next);
     const json = (action, status = 200) => route(async (req, res) => res.status(status).json(await action(req)));
     router.get('/history', json(({ query }) => assistant.state(query.path, query.session, query.before, query.turn)));
+    router.post('/history/clear', ...post('8kb'), json(({ body }) => assistant.clearChat(body.path, body.sessionId)));
     router.get('/sessions', json(({ query }) => assistant.listSessions(query.path, query.cursor)));
     router.post('/sessions/rename', ...post('8kb'), json(({ body }) => assistant.renameSession(body.path, body.sessionId, body.title)));
     router.post('/sessions', ...post('8kb'), json(({ body }) => assistant.newSession(body.path), 201));

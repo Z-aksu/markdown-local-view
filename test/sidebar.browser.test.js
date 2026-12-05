@@ -65,9 +65,9 @@ test('sidebar layout before the application script loads', async t => {
         }
         await page.waitForLoadState('domcontentloaded');
         await page.unroute('**/_viewer/index-*.js', blockScript);
-        await page.locator('#sidebar-toggle').waitFor({ state: 'attached' });
+        await page.locator('#file-sidebar-toggle').waitFor({ state: 'attached' });
         assert.equal(await page.locator('.container').evaluate(node => node.classList.contains('sidebar-collapsed')), collapsed);
-        assert.equal(await page.locator('#sidebar-toggle').getAttribute('aria-expanded'), String(!collapsed));
+        assert.equal(await page.locator('#file-sidebar-toggle').getAttribute('aria-expanded'), String(!collapsed));
         assert.equal(await page.locator('#sidebar').evaluate(sidebar => sidebar.getAnimations().length), 0);
     };
 
@@ -91,11 +91,11 @@ test('sidebar layout before the application script loads', async t => {
     await t.test('manual toggles retain their animation and persist across reloads', async subtest => {
         const page = await makePage(subtest, false);
         await checkStartup(page, false, false);
-        await page.locator('#sidebar-toggle').click();
+        await page.locator('#file-sidebar-toggle').click();
         await page.waitForFunction(() => localStorage.getItem('markdown-view.sidebar-collapsed.v1') === 'true');
         assert.match(await page.locator('#sidebar').evaluate(sidebar => getComputedStyle(sidebar).transitionDuration), /0\.2s/);
         await checkStartup(page, true, false, true);
-        await page.locator('#content-sidebar-toggle').click();
+        await page.locator('#file-sidebar-toggle').click();
         await page.waitForFunction(() => localStorage.getItem('markdown-view.sidebar-collapsed.v1') === 'false');
         await checkStartup(page, false, false, true);
     });

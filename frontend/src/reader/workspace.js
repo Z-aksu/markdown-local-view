@@ -42,6 +42,18 @@ export async function requestJSON(url, options, fallback) {
     return result;
 }
 
+function postManagement(action, body, fallback, signal) {
+    return requestJSON(`/api/manage/${action}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal
+    }, fallback);
+}
+
+export async function requestDocumentPath(path, fallback, signal) {
+    const result = await postManagement('document-path', { path }, fallback, signal);
+    if (typeof result.absolutePath !== 'string' || !result.absolutePath) throw new Error(fallback);
+    return result;
+}
+
 const EMPTY = [];
 const TREE_CHECK_INTERVAL = 3000;
 const TREE_REQUEST_TIMEOUT = 10000;
@@ -55,7 +67,6 @@ export function useWorkspace(reader, activePath, text) {
     const [form, setForm] = useState(null);
     const [trash, setTrash] = useState(false);
     const [status, setStatus] = useState(null);
-    const [editing, setEditing] = useState('');
     const statusTimer = useRef(null);
     const busy = useRef(false);
     const mounted = useRef(false);
@@ -160,9 +171,7 @@ export function useWorkspace(reader, activePath, text) {
             return next;
         });
     };
-    const api = (action, body) => requestJSON(`/api/manage/${action}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-    }, text.operationFailed).then(result => {
+    const api = (action, body) => postManagement(action, body, text.operationFailed).then(result => {
         window.dispatchEvent(new CustomEvent('md-view:document-mutation', { detail: { action, result } }));
         return result;
     });
@@ -192,23 +201,33 @@ export function useWorkspace(reader, activePath, text) {
             if (!await refresh(action, result.previousPath || payload.path || '', result)) {
                 if (action === 'restore') return { treeError: text.restoredTreeError };
                 notify(action === 'delete' ? text.movedTreeError : text.savedTreeError, true);
-            } else if (action === 'delete') notify(text.movedToTrash);
+            } else if (action === 'delete') notify(result.resourcesPending ? text.movedToTrashResourcesPending || text.movedToTrash : text.movedToTrash);
             else if (action !== 'restore') notify({ rename: text.renamed, create: text.created, move: text.moved }[action]);
             return result;
         } finally { busy.current = false; }
-    };
-    const edit = async path => {
-        if (editing) return;
-        setEditing(path);
-        try { await api('edit', { path }); notify(text.editorLaunched); }
-        catch (error) { notify(error.message, true); }
-        finally { setEditing(''); }
     };
     const remove = async item => {
         try { await manage('delete', { path: item.path, type: item.type }); }
         catch (error) { notify(error.message, true); }
     };
+    const copyDocumentPath = async path => {
+        try {
+            const clipboard = navigator.clipboard;
+            if (!clipboard) throw new Error(text.copyPathFailed);
+            const absolutePath = requestDocumentPath(path, text.copyPathFailed).then(result => result.absolutePath);
+            if (clipboard.write && typeof ClipboardItem === 'function') {
+                // Start the clipboard write in the click handler while the browser still has user activation.
+                const content = absolutePath.then(value => new Blob([value], { type: 'text/plain' }));
+                await Promise.all([content, clipboard.write([new ClipboardItem({ 'text/plain': content })])]);
+            } else {
+                await clipboard.writeText(await absolutePath);
+            }
+            notify(text.pathCopied);
+        } catch {
+            notify(text.copyPathFailed, true);
+        }
+    };
 
     return { tree, treeStatus, capability, expanded, selected, setSelected, query, setQuery, setFolderExpanded,
-        form, setForm, trash, setTrash, status, editing, edit, remove, manage, api };
+        form, setForm, trash, setTrash, status, remove, manage, api, copyDocumentPath };
 }

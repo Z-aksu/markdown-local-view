@@ -1,10 +1,11 @@
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon, TreeItemIcon } from './Icon.jsx';
+import { DocumentActions } from './DocumentActions.jsx';
 import { documentHash, itemLabel } from '../reader/session.mjs';
 import { matchingBranches, parents } from '../reader/workspace.js';
 
-export function Sidebar({ sidebar, layout, workspace: w, hideSearch, path, openFile, text, logout, logoutPending }) {
+export function Sidebar({ sidebar, collapsed, closeDrawer, workspace: w, hideSearch, path, openFile, text, copyDocumentPath, shareDocument, logout, logoutPending }) {
     const [menu, setMenu] = useState(null);
     const [settings, setSettings] = useState(false);
     const [searchCollapsed, setSearchCollapsed] = useState({ query: '', paths: new Set() });
@@ -20,8 +21,7 @@ export function Sidebar({ sidebar, layout, workspace: w, hideSearch, path, openF
     const destination = createDirectory ? createDirectory.split('/').join(' / ') : text.libraryRoot;
     // A running server may still provide the previous locale payload after a frontend rebuild.
     const settingsLabel = text.settings || (document.documentElement.lang === 'zh-CN' ? '设置' : 'Settings');
-    const settingsOpen = settings && !layout.collapsed;
-    const collapse = () => { setMenu(null); layout.setCollapsed(true); };
+    const settingsOpen = settings && !collapsed;
     const form = (action, type, path) => w.setForm({ action, type, path });
     const closeMenu = focus => {
         setMenu(null);
@@ -29,8 +29,8 @@ export function Sidebar({ sidebar, layout, workspace: w, hideSearch, path, openF
     };
     useEffect(() => { setSearchCollapsed({ query: deferred, paths: new Set() }); }, [deferred]);
     useEffect(() => {
-        if (layout.collapsed) { setMenu(null); setSettings(false); }
-    }, [layout.collapsed]);
+        if (collapsed) { setMenu(null); setSettings(false); }
+    }, [collapsed]);
     useEffect(() => {
         if (!settingsOpen) return;
         const outside = event => { if (!settingsFooter.current?.contains(event.target)) setSettings(false); };
@@ -39,7 +39,7 @@ export function Sidebar({ sidebar, layout, workspace: w, hideSearch, path, openF
     }, [settingsOpen]);
     useEffect(() => { setMenu(null); }, [w.tree]);
     useEffect(() => {
-        if (!path || layout.collapsed) return;
+        if (!path || collapsed) return;
         requestAnimationFrame(() => {
             const row = sidebar.current?.querySelector(`.tree-item.file[data-path="${CSS.escape(path)}"]`);
             const pane = sidebar.current?.querySelector('#file-tree');
@@ -48,11 +48,13 @@ export function Sidebar({ sidebar, layout, workspace: w, hideSearch, path, openF
             if (a.bottom > b.bottom) pane.scrollTop += a.bottom - b.bottom;
             else if (a.top < b.top) pane.scrollTop += a.top - b.top;
         });
-    }, [path, w.expanded, w.tree, layout.collapsed, sidebar]);
+    }, [path, w.expanded, w.tree, collapsed, sidebar]);
 
-    const editorKey = cap.editorLabel === 'Typora' ? 'Typora' : cap.editorLabel === 'VS Code' ? 'VSCode' : 'Externally';
-    const editorTitle = { Typora: 'editInTypora', VSCode: 'editInVSCode', Externally: 'editExternally' }[editorKey];
-    const editorAccessible = { Typora: 'editFileInTypora', VSCode: 'editFileInVSCode', Externally: 'editFileExternally' }[editorKey];
+    const clickFile = (event, path) => {
+        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        openFile(path);
+    };
     const keyMenu = (event, item) => {
         if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
         event.preventDefault();
@@ -77,9 +79,6 @@ export function Sidebar({ sidebar, layout, workspace: w, hideSearch, path, openF
             });
             w.setFolderExpanded(item.path, next);
         };
-        const managed = folder || /\.md$/i.test(item.path);
-        const edit = !folder && managed && cap.edit;
-        const actions = folder || cap.move || (managed && (cap.rename || cap.delete));
         const label = <><span className="icon"><TreeItemIcon folder={folder} open={open}/></span><span className="item-text">{item.name}</span></>;
         return <div key={item.path} className={`tree-item ${item.type}${!folder && item.path === path ? ' active' : ''}`} data-path={item.path}>
             {folder && cap.create && <button type="button" className="folder-disclosure" aria-label={toggleLabel}
@@ -93,23 +92,20 @@ export function Sidebar({ sidebar, layout, workspace: w, hideSearch, path, openF
                     w.setSelected(item.path);
                     if (!open) expand(true);
                 }}>{label}</button>
-                : <a className="item-name" title={item.name} href={documentHash(item.path)} onClick={event => {
-                    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-                    event.preventDefault(); openFile(item.path);
-                }}>{label}</a>}
-            {(edit || actions) && <div className="tree-controls">
-                {edit && <button className="icon-button tree-edit" type="button" title={text[editorTitle]} aria-label={itemLabel(text, editorAccessible, item.name)} aria-disabled={w.editing === item.path} onClick={() => w.edit(item.path)}><Icon name="rename" size={16}/></button>}
-                {actions && <button className="icon-button tree-actions" type="button" title={text.documentActions} aria-haspopup="menu" aria-controls="library-menu" aria-expanded={menu?.item.path === item.path}
+                : <a className="item-name" title={item.name} href={documentHash(item.path)}
+                    onClick={event => clickFile(event, item.path)}>{label}</a>}
+            <div className="tree-controls">
+                <button className="icon-button document-menu-trigger tree-actions" type="button" title={text.documentActions} aria-haspopup="menu" aria-controls="library-menu" aria-expanded={menu?.item.path === item.path}
                     aria-label={itemLabel(text, 'actionsFor', item.name)} onKeyDown={event => keyMenu(event, item)} onClick={event => {
                         if (menu?.item.path === item.path) closeMenu(true);
-                        else setMenu({ item, trigger: event.currentTarget, focus: event.detail === 0 ? 'first' : null });
-                    }}>⋯</button>}
-            </div>}
+                        else setMenu({ item, trigger: event.currentTarget, focus: 'first' });
+                    }}><Icon name="more-vertical" size={16}/></button>
+            </div>
             {folder && open && <div className="children expanded">{item.children?.length ? rows(item.children) : <div className="empty-directory">{text.emptyDirectory}</div>}</div>}
         </div>;
     });
     return <>
-        <aside ref={sidebar} id="sidebar" className="sidebar" aria-label={text.documentTree} inert={layout.collapsed}>
+        <aside ref={sidebar} id="sidebar" className="sidebar" aria-label={text.documentTree} inert={collapsed}>
             <div className="sidebar-header">
                 <div className="sidebar-heading">
                     <h2 className="title" id="library-title" title={title}>{title}</h2>
@@ -117,7 +113,8 @@ export function Sidebar({ sidebar, layout, workspace: w, hideSearch, path, openF
                         <button className="icon-button" id="new-root-folder" type="button" aria-haspopup="dialog" aria-label={text.newFolder} aria-describedby="creation-destination" title={text.newFolder} onClick={() => form('create', 'directory', createDirectory)}><Icon name="folder-new" className="library-icon"/></button>
                         <button className="icon-button" id="new-root-file" type="button" aria-haspopup="dialog" aria-label={text.newFile} aria-describedby="creation-destination" title={text.newFile} onClick={() => form('create', 'file', createDirectory)}><Icon name="file-new" className="library-icon"/></button>
                     </div>
-                    <button className="sidebar-toggle icon-button" id="sidebar-toggle" type="button" aria-label={text.collapseSidebar} title={text.collapseSidebar} aria-controls="sidebar" aria-expanded={!layout.collapsed} onClick={collapse}><Icon name="left"/></button>
+                    {closeDrawer && <button className="sidebar-toggle icon-button" id="sidebar-toggle" type="button"
+                        aria-label={text.collapseSidebar} title={text.collapseSidebar} onClick={closeDrawer}><Icon name="close" size={18}/></button>}
                 </div>
                 {cap.create && <p id="creation-destination" className="creation-destination" title={destination}>
                     <span>{text.createDestination}</span> <strong>{destination}</strong>
@@ -156,11 +153,12 @@ export function Sidebar({ sidebar, layout, workspace: w, hideSearch, path, openF
                 </div>
             </div>}
         </aside>
-        {menu && <ActionsMenu data={menu} cap={cap} text={text} close={closeMenu} form={form} remove={w.remove}/>}
+        {menu && <ActionsMenu data={menu} cap={cap} text={text} close={closeMenu} form={form} remove={w.remove}
+            copyDocumentPath={copyDocumentPath} shareDocument={shareDocument}/>}
     </>;
 }
 
-function ActionsMenu({ data, cap, text, close, form, remove }) {
+function ActionsMenu({ data, cap, text, close, form, remove, copyDocumentPath, shareDocument, editor }) {
     const menu = useRef(null);
     const { item, trigger, focus } = data;
     const folder = item.type === 'directory';
@@ -188,7 +186,7 @@ function ActionsMenu({ data, cap, text, close, form, remove }) {
         element.style.maxHeight = `${available}px`;
         element.style.left = `${Math.max(edge, Math.min(innerWidth - width - edge, a.right - width))}px`;
         element.style.top = `${Math.max(edge, above ? a.top - Math.min(height, available) - gap : a.bottom + gap)}px`;
-        if (focus) element.querySelector(focus === 'last' ? 'button:last-child' : 'button')?.focus({ preventScroll: true });
+        element.querySelector(focus === 'last' ? 'button:last-child' : 'button')?.focus({ preventScroll: true });
         const outside = event => { if (!element.contains(event.target) && !trigger.contains(event.target)) close(); };
         const resize = () => close();
         document.addEventListener('pointerdown', outside);
@@ -207,6 +205,10 @@ function ActionsMenu({ data, cap, text, close, form, remove }) {
         if (next !== undefined) { event.preventDefault(); items[next]?.focus(); }
     }
     return createPortal(<div ref={menu} id="library-menu" className="library-menu" role="menu" aria-label={itemLabel(text, 'actionsFor', item.name)} onKeyDown={key}>
-        {choices.map(([label, icon, action]) => <button key={icon} type="button" data-icon={icon} className="library-menu-item" role="menuitem" tabIndex={-1} onClick={() => { close(true); action(); }}><Icon name={icon} className="library-icon"/><span>{label}</span></button>)}
+        {!folder && <DocumentActions path={item.path} text={text} editor={editor} copyPath={copyDocumentPath} share={shareDocument} close={() => close(true)}/>}
+        {choices.map(([label, icon, action], index) => <button key={icon} type="button" data-icon={icon} className="library-menu-item" role="menuitem"
+            data-separator={!folder && index === 0 ? '' : undefined} tabIndex={-1} onClick={() => { close(true); action(); }}>
+            <Icon name={icon} className="library-icon"/><span>{label}</span>
+        </button>)}
     </div>, document.body);
 }

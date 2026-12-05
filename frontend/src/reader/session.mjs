@@ -83,6 +83,8 @@ export function createReader(browser = window, request = fetch) {
     let timer;
     let capture;
     let treeFiles;
+    let protectsDraft;
+    let guardChange;
 
     const update = () => {
         snapshot = { ...current, tabs: [...tabs.values()], active: tabs.get(current.path) };
@@ -194,6 +196,10 @@ export function createReader(browser = window, request = fetch) {
         else syncLive(true);
     }
     function navigate(path = '', anchor = null, replace = false) {
+        if (path !== current.path && guardChange && !guardChange(() => navigateTo(path, anchor, replace))) return;
+        navigateTo(path, anchor, replace);
+    }
+    function navigateTo(path = '', anchor = null, replace = false) {
         capture?.();
         const hash = documentHash(path, anchor);
         if (browser.location.hash !== hash && (path || browser.location.hash)) {
@@ -204,17 +210,30 @@ export function createReader(browser = window, request = fetch) {
         ensureActive();
     }
     function syncHash() {
-        const next = readHash(browser.location.hash);
+        const hash = browser.location.hash;
+        const next = readHash(hash);
         if (next.path === current.path && next.anchor === current.anchor) return;
-        capture?.();
-        current = next;
-        ensureActive();
+        const proceed = () => {
+            if (browser.location.hash !== hash) return;
+            capture?.();
+            current = next;
+            ensureActive();
+        };
+        const cancel = () => {
+            if (browser.location.hash === hash) browser.history.replaceState(null, '', documentHash(current.path, current.anchor));
+        };
+        if (next.path === current.path || !guardChange || guardChange(proceed, cancel)) proceed();
     }
     function remove(tab) {
         tabs.delete(tab.path);
         tab.controller?.abort();
     }
     function closeTabs(paths, fallback, replace = false) {
+        const closing = [...paths];
+        if (closing.includes(current.path) && guardChange && !guardChange(() => removeTabs(closing, fallback, replace))) return;
+        removeTabs(closing, fallback, replace);
+    }
+    function removeTabs(paths, fallback, replace) {
         let changed = false;
         for (const path of paths) {
             const tab = tabs.get(path);
@@ -224,7 +243,7 @@ export function createReader(browser = window, request = fetch) {
         }
         if (!changed) return;
         if ((current.path && !tabs.has(current.path)) || (!tabs.size && current.anchor !== null)) {
-            navigate(tabs.has(fallback) ? fallback : [...tabs.keys()].at(-1), null, replace);
+            navigateTo(tabs.has(fallback) ? fallback : [...tabs.keys()].at(-1), null, replace);
         }
         else update();
     }
@@ -253,7 +272,7 @@ export function createReader(browser = window, request = fetch) {
         const previous = treeFiles;
         treeFiles = files;
         // On startup, clean up stale restored tabs. Later, only close paths that disappeared from the tree.
-        const removed = [...tabs.keys()].filter(path => !files.has(path) && (!previous || previous.has(path)));
+        const removed = [...tabs.keys()].filter(path => !protectsDraft?.(path) && !files.has(path) && (!previous || previous.has(path)));
         closeTabs(removed, undefined, true);
     };
     function applyMutation(action, previous, result) {
@@ -270,7 +289,7 @@ export function createReader(browser = window, request = fetch) {
                 if (path !== tab.path) tab.controller?.abort();
                 if (path) tabs.set(path, path === tab.path ? tab : { path, status: 'idle', scrollTop: tab.scrollTop });
             }
-            if (affected(current.path)) navigate(remap(current.path) || [...tabs.keys()].at(-1), deleted ? null : current.anchor, true);
+            if (affected(current.path)) navigateTo(remap(current.path) || [...tabs.keys()].at(-1), deleted ? null : current.anchor, true);
             else update();
         } else if (action === 'create' && result.type === 'file') navigate(result.path);
         return remap;
@@ -294,7 +313,23 @@ export function createReader(browser = window, request = fetch) {
         snapshot: () => snapshot,
         subscribeContent(listener) { contentListeners.add(listener); return () => contentListeners.delete(listener); },
         contentSnapshot: () => tabs.get(current.path)?.html,
+        acceptSavedContent(path, html) {
+            const tab = tabs.get(path);
+            if (!tab || tab.status !== 'ready') return;
+            if (live?.tab === tab) stopLive();
+            if (tab.html !== html) {
+                tab.html = html;
+                if (current.path === path) contentListeners.forEach(listener => listener());
+            }
+            if (current.path === path) syncLive(true);
+        },
         navigate, select, close, closeAll, closeRelated, reorder, reconcile, applyMutation,
+        refreshActive() {
+            if (live?.controller && live.pending === undefined) live.pending = null;
+            syncLive(true);
+        },
+        protectDraftTabs(check) { protectsDraft = check; return () => { if (protectsDraft === check) protectsDraft = undefined; }; },
+        guardDocumentChange(check) { guardChange = check; return () => { if (guardChange === check) guardChange = undefined; }; },
         retry(tab) { if (tabs.get(tab.path) === tab && tab.status === 'error') load(tab); },
         captureScroll(fn) { capture = fn; return () => { if (capture === fn) capture = undefined; }; },
         saveScroll(tab, top) { if (tab.scrollTop !== top) { tab.scrollTop = top; timer ??= browser.setTimeout(persist, 150); } },

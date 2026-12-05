@@ -16,10 +16,11 @@ function directoryNodes(items, query, expanded, excluded, current) {
     });
 }
 
-function DialogHeader({ label, title, titleId, icon }) {
+function DialogHeader({ label, title, titleId, icon, children }) {
     return <header className="library-dialog-header">
         <span className="library-dialog-emblem" aria-hidden="true"><Icon name={icon} className="library-icon"/></span>
         <div><p className="library-dialog-kicker">{label}</p><h2 id={titleId}>{title}</h2></div>
+        {children}
     </header>;
 }
 
@@ -160,38 +161,42 @@ function LibraryFormView({ form, workspace, text }) {
     </dialog>;
 }
 
-function DestroyConfirmation({ entry, text, busy, error, onCancel, onConfirm }) {
+function DestroyConfirmation({ entry, count, text, busy, error, onCancel, onConfirm }) {
     const dialog = useRef(null);
     const cancelButton = useRef(null);
     // A running backend can still supply messages from before the latest viewer build.
     const chinese = document.documentElement.lang === 'zh-CN';
-    const title = text.confirmDestroy || (chinese ? '确认永久删除' : 'Confirm permanent deletion');
-    const warning = entry.type === 'directory'
+    const title = entry ? text.confirmDestroy || (chinese ? '确认永久删除' : 'Confirm permanent deletion') : text.confirmEmptyTrash;
+    const warning = !entry ? itemLabel(text, 'emptyTrashWarning', count) : entry.type === 'directory'
         ? text.destroyFolderWarning || (chinese ? '此文件夹及其中的所有内容删除后无法恢复。' : 'This folder and its contents cannot be recovered after deletion.')
-        : text.destroyFileWarning || (chinese ? '文件删除后无法恢复。' : 'This file cannot be recovered after deletion.');
+        : text.destroyFileWarning || (chinese ? '永久删除后，文档和随它移入回收站的图片均无法恢复。' : 'This file and any images stored with it in the Recycle bin cannot be recovered after deletion.');
     useLayoutEffect(() => {
         const element = dialog.current;
         element.showModal();
         cancelButton.current.focus();
         return () => { if (element.open) element.close(); };
     }, []);
-    return <dialog ref={dialog} className="library-dialog trash-confirm-dialog" aria-labelledby="trash-confirm-title" aria-describedby="trash-confirm-path trash-confirm-warning"
+    return <dialog ref={dialog} className="library-dialog trash-confirm-dialog" aria-labelledby="trash-confirm-title"
+        aria-describedby={entry ? 'trash-confirm-path trash-confirm-warning' : 'trash-confirm-warning'}
         onCancel={event => { event.preventDefault(); onCancel(); }}>
         <DialogHeader label={text.recycleBin} title={title} titleId="trash-confirm-title" icon="delete"/>
         <div className="library-dialog-body">
-            <div className="library-dialog-context"><p id="trash-confirm-path" className="library-dialog-location">{entry.path}</p></div>
+            {entry && <div className="library-dialog-context"><p id="trash-confirm-path" className="library-dialog-location">{entry.path}</p></div>}
             <p id="trash-confirm-warning" className="trash-description">{warning}</p>
             <p className="library-dialog-error" role="alert">{error}</p>
         </div>
         <footer className="library-dialog-footer">
             <Button ref={cancelButton} className="library-button" onClick={onCancel} disabled={busy}>{text.cancel}</Button>
-            <Button type="primary" danger className="library-button" onClick={onConfirm} loading={busy}>{text.destroy}</Button>
+            <Button type="primary" danger className="library-button" onClick={onConfirm} loading={busy}>
+                {entry ? text.destroy : busy ? text.emptyingTrash : text.emptyTrash}
+            </Button>
         </footer>
     </dialog>;
 }
 
 function RecycleBinView({ workspace, text }) {
     const dialog = useRef(null);
+    const body = useRef(null);
     const closeButton = useRef(null);
     const working = useRef(false);
     const [entries, setEntries] = useState([]);
@@ -221,6 +226,39 @@ function RecycleBinView({ workspace, text }) {
         setPendingDestroy(null);
         requestAnimationFrame(() => button.focus());
     }
+    async function emptyTrash(ids) {
+        if (working.current) return;
+        working.current = true;
+        setBusy(true); setMessage(''); setError('');
+        const removed = new Set();
+        const failed = new Set();
+        for (const id of ids) {
+            try {
+                await workspace.api('destroy', { id });
+                removed.add(id);
+            } catch {
+                failed.add(id);
+            }
+        }
+        try {
+            const remaining = await requestJSON('/api/trash', {}, text.loadTrashError);
+            setEntries(remaining);
+            const failedCount = remaining.filter(entry => failed.has(entry.id)).length;
+            if (failedCount) setError(itemLabel(text, 'trashClearFailed', failedCount));
+            else setMessage(remaining.length ? text.trashClearedSnapshot : text.trashCleared);
+        } catch {
+            setEntries(values => values.filter(value => !removed.has(value.id)));
+            setError(failed.size ? itemLabel(text, 'trashClearFailed', failed.size) : text.loadTrashError);
+        } finally {
+            working.current = false;
+            setBusy(false);
+            setPendingDestroy(null);
+            requestAnimationFrame(() => {
+                if (body.current) body.current.scrollTop = 0;
+                closeButton.current?.focus({ preventScroll: true });
+            });
+        }
+    }
     async function run(action, entry, button) {
         if (working.current) return;
         working.current = true;
@@ -244,9 +282,16 @@ function RecycleBinView({ workspace, text }) {
         }
     }
     return <><dialog ref={dialog} id="trash-dialog" className="library-dialog trash-dialog" aria-labelledby="trash-title" aria-describedby="trash-description" onCancel={event => { event.preventDefault(); close(); }}>
-        <DialogHeader label={text.documentLibrary} title={text.recycleBin} titleId="trash-title" icon="delete"/>
-        <div className="library-dialog-body">
+        <DialogHeader label={text.documentLibrary} title={text.recycleBin} titleId="trash-title" icon="delete">
+            <Button danger className="library-button trash-destroy trash-clear" disabled={busy || !entries.length}
+                onClick={event => { setDestroyError(''); setPendingDestroy({ ids: entries.map(entry => entry.id), button: event.currentTarget }); }}>
+                {text.emptyTrash}
+            </Button>
+        </DialogHeader>
+        <div ref={body} className="library-dialog-body trash-scroll">
             <p id="trash-description" className="trash-description">{text.recycleDescription}</p>
+            <p id="trash-message" className="trash-message" role="status">{message}</p>
+            <p id="trash-error" className="library-dialog-error" role="alert">{error}</p>
             <ul id="trash-items" className="trash-items" aria-label={text.deletedItems}>
                 {entries.map(entry => <li className="trash-item" key={entry.id}>
                     <div className="trash-item-info"><span className="trash-item-path">{entry.path}</span><span className="trash-item-detail">{entry.type === 'directory' ? text.folder : text.markdownFile} · {new Date(entry.deletedAt).toLocaleString(document.documentElement.lang)}</span></div>
@@ -256,12 +301,12 @@ function RecycleBinView({ workspace, text }) {
                     </div>
                 </li>)}
             </ul>
-            <p id="trash-message" className="trash-message" role="status">{message}</p><p id="trash-error" className="library-dialog-error" role="alert">{error}</p>
         </div>
         <footer className="library-dialog-footer"><Button ref={closeButton} id="trash-close" className="library-button" disabled={busy} onClick={close}>{text.close}</Button></footer>
     </dialog>
-        {pendingDestroy && <DestroyConfirmation entry={pendingDestroy.entry} text={text} busy={busy} error={destroyError} onCancel={cancelDestroy}
-            onConfirm={() => run('destroy', pendingDestroy.entry)}/>}
+        {pendingDestroy && <DestroyConfirmation entry={pendingDestroy.entry} count={pendingDestroy.ids?.length} text={text}
+            busy={busy} error={destroyError} onCancel={cancelDestroy}
+            onConfirm={() => pendingDestroy.ids ? emptyTrash(pendingDestroy.ids) : run('destroy', pendingDestroy.entry)}/>}
     </>;
 }
 
