@@ -6,7 +6,7 @@ const { startServer } = require('../src/server');
 const packageJson = require('../package.json');
 
 program
-  .name('md-view')
+  .name('md-open')
   .description('A simple CLI to serve and view markdown files as a tree')
   .version(packageJson.version)
   .option('-p, --port <number>', 'port to run the server on', 51221)

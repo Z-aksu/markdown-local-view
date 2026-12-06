@@ -1,4 +1,4 @@
-# Markdown Doc Server CLI
+# MD Open
 
 一个简单而强大的 CLI 工具，用于在浏览器中浏览和查看本地 Markdown 文件。它将目录作为树形结构提供服务，并即时渲染 Markdown 文件，类似于本地文档站点。
 
@@ -28,7 +28,7 @@
 你可以使用 npm 全局安装此工具：
 
 ```bash
-npm install -g markdown-view
+npm install -g @aksu/md-open
 ```
 
 ### 本地使用
@@ -36,7 +36,7 @@ npm install -g markdown-view
 或者直接使用 `npx` 运行：
 
 ```bash
-npx markdown-view
+npx @aksu/md-open
 ```
 
 ## 使用方法
@@ -46,7 +46,7 @@ npx markdown-view
 3. 运行命令：
 
 ```bash
-md-view
+md-open
 ```
 
 这将启动一个服务器（默认端口：`51221`）并自动打开本机浏览器。服务器默认绑定到 `0.0.0.0`，因此同一局域网中的设备也可以通过终端输出的 `LAN access` 地址访问。如果指定端口已被占用，程序会自动向后尝试最多 20 个端口，并使用第一个可用端口。
@@ -66,19 +66,19 @@ md-view
 在端口 8080 上服务特定目录：
 
 ```bash
-md-view -d "D:\study-notes\Python" -p 8080
+md-open -d "D:\study-notes\Python" -p 8080
 ```
 
 只启动服务，需要时手动打开终端输出的地址：
 
 ```bash
-md-view --port 51221 --no-open
+md-open --port 51221 --no-open
 ```
 
 如需限制为仅本机访问，可以指定回环地址：
 
 ```bash
-md-view --host 127.0.0.1
+md-open --host 127.0.0.1
 ```
 
 ## 文档库配置：登录、界面语言和编辑器
@@ -95,7 +95,7 @@ md-view --host 127.0.0.1
 }
 ```
 
-例如，`md-view --dir "D:\Notes"` 使用 `D:\Notes\.md\config.json`。保存修改后需要**重启 `md-view`**，只刷新浏览器不会生效。账号或密码改完并重启后，旧的登录会话和「记住密码」凭据不能继续使用。
+例如，`md-open --dir "D:\Notes"` 使用 `D:\Notes\.md\config.json`。保存修改后需要**重启 `md-open`**，只刷新浏览器不会生效。账号或密码改完并重启后，旧的登录会话和「记住密码」凭据不能继续使用。
 
 登录时可勾选「记住密码」。同一浏览器下次到登录页会预填账号，并以掩码提示已记住登录，点击「登录」即可，不需要重输密码。浏览器用 30 天有效的登录凭证，不保存这项设置的明文密码。通过侧栏底部的「设置 → 退出登录」可结束当前会话；如果也要从本浏览器移除已保存的凭证，在登录页点击「清除记住的登录」。不要在公用设备勾选。
 
@@ -140,7 +140,7 @@ md-view --host 127.0.0.1
 
 从 VS Code 或文件管理器新建、重命名、删除 Markdown 文件或文件夹时，左侧目录会自动更新。页面可见时每 3 秒检查一次，切回页面时立即检查。文件从目录中消失时，对应的已打开页签也会关闭；若正在阅读该文件，会切换到仍然打开的文档并恢复其滚动位置，无剩余页签时显示空白页。目录检查失败时保留原有目录和页签。自动更新不会清掉搜索词或展开状态。空文件夹仍只在有管理权限时显示。
 
-通过本机地址直接打开 Markdown View 时，保存正在阅读的文档会自动更新正文并保留当前滚动位置。连续保存时，自动检查最多每秒一次。点击文档或回到网页时也会核对磁盘版本。
+通过本机地址直接打开 MD Open 时，保存正在阅读的文档会自动更新正文并保留当前滚动位置。连续保存时，自动检查最多每秒一次。点击文档或回到网页时也会核对磁盘版本。
 
 每个浏览器配置最多为同一地址的四个可见页面同时开启实时连接。其余页面会等待空位，期间点击文档或回到页面也可获取更新。局域网、代理访问和超过 1 MiB 的文档同样支持点击或返回页面时更新。
 
@@ -148,17 +148,17 @@ md-view --host 127.0.0.1
 
 以下配置适用于本机的外部编辑接口。网页中的编辑入口见下节。
 
-如果想用 VS Code，把 `.md/config.json` 中的 `editor` 改为 `"editor": { "app": "vscode" }`，然后重启 `md-view`。默认仍是 `typora`，两者都不需要在配置中填写安装路径。
+如果想用 VS Code，把 `.md/config.json` 中的 `editor` 改为 `"editor": { "app": "vscode" }`，然后重启 `md-open`。默认仍是 `typora`，两者都不需要在配置中填写安装路径。
 
 在 Windows 上，程序会检查系统注册信息、系统与用户的安装目录以及 `PATH`。VS Code 安装在自定义位置时，也会根据 `PATH` 中的 `bin` 目录查找上一级的 `Code.exe`，不限制盘符。程序不扫描整块磁盘，也不通过 `PATH` 查找文档库内的可执行文件。
 
 如果自动找不到，或者想用别的编辑器，可从本机启动参数 `--editor-path` 指定可执行文件的绝对路径（优先于 `editor.app`）：
 
 ```powershell
-md-view --dir "D:\Notes" --editor-path "E:\Tools\Microsoft VS Code\Code.exe"
+md-open --dir "D:\Notes" --editor-path "E:\Tools\Microsoft VS Code\Code.exe"
 ```
 
-在项目开发目录中，可以将上述命令中的 `md-view` 替换为 `npm start --`。路径含空格时请保留引号。若使用 `"app": "custom"`，必须同时传入 `--editor-path`，程序不会回退到 Typora。其他编辑器需接受一个文件路径参数。安装路径只从本机启动参数读取，不从文档库配置读取。
+在项目开发目录中，可以将上述命令中的 `md-open` 替换为 `npm start --`。路径含空格时请保留引号。若使用 `"app": "custom"`，必须同时传入 `--editor-path`，程序不会回退到 Typora。其他编辑器需接受一个文件路径参数。安装路径只从本机启动参数读取，不从文档库配置读取。
 
 **权限边界：**新建、重命名、删除、回收站和外部编辑仅限在服务器本机通过 `localhost`、`127.0.0.1` 或 `[::1]` 直连并登录后使用。局域网与代理访问的主文档库仍需要登录，但不开放这些管理操作。Windows 上需要在有桌面的登录用户会话中启动服务才能打开外部编辑器。
 
@@ -214,7 +214,6 @@ md-view --dir "D:\Notes" --editor-path "E:\Tools\Microsoft VS Code\Code.exe"
 在项目根目录安装依赖。如果尚未安装 PM2，先执行 `npm install -g pm2`。
 
 ```powershell
-Set-Location D:\markdown-view
 npm ci
 ```
 
@@ -225,8 +224,8 @@ const path = require("node:path")
 
 module.exports = {
   apps: [{
-    name: "markdown-view",
-    script: path.join(__dirname, "bin/doc-server.js"),
+    name: "md-open",
+    script: path.join(__dirname, "bin/md-open.js"),
     cwd: "D:/macbit-store/学习笔记",
   }],
 }
@@ -236,20 +235,20 @@ module.exports = {
 
 如果希望后台启动时不自动打开浏览器，可以在配置中添加 `args: ["--no-open"]`，已有参数时将 `"--no-open"` 追加到 `args` 数组。
 
-如果之前直接用脚本启动了同名 PM2 进程，先执行 `pm2 delete markdown-view` 移除旧进程，再从项目根目录按配置启动：
+如果 PM2 仍在管理改名前的进程，先执行 `pm2 delete markdown-view`，再从新项目根目录按配置启动：
 
 ```powershell
 pm2 start ecosystem.config.cjs
 pm2 list
-pm2 logs markdown-view
+pm2 logs md-open
 ```
 
 日常管理命令：
 
 ```powershell
 pm2 restart ecosystem.config.cjs
-pm2 stop markdown-view
-pm2 delete markdown-view
+pm2 stop md-open
+pm2 delete md-open
 ```
 
 如果修改了 `script` 或 `cwd`，先删除旧进程再按配置启动，让 PM2 重新解析入口和工作目录。需要手动指定 Typora 时，可在 PM2 的 `args` 中添加 `["--editor-path", "D:/Apps/Typora/Typora.exe"]`（如已有参数，追加这两个数组元素）。
@@ -276,15 +275,26 @@ npm run benchmark -- --browser
 `npm test` 会运行 Node 和 Chromium 回归；没有安装浏览器时，浏览器测试会失败而不是静默跳过。基准使用本地合成文档，输出每组 3 次测量及其中位数。若要保留桌面、移动端和横屏截图，可运行：
 
 ```powershell
-$env:MARKDOWN_VIEW_SCREENSHOTS = Join-Path $env:TEMP 'markdown-view-qa'
+$env:MARKDOWN_VIEW_SCREENSHOTS = Join-Path $env:TEMP 'md-open-qa'
 npm test
 Remove-Item Env:MARKDOWN_VIEW_SCREENSHOTS
 ```
 
-- **本地试用或联调文件管理**：运行 `npm start -- --host 127.0.0.1 --dir ./test_docs`，它会先构建前端。直接运行 `bin/doc-server.js`、使用 `npm link` 或从源码用 PM2 启动时，请先执行 `npm run build`。
+- **本地试用或联调文件管理**：运行 `npm start -- --host 127.0.0.1 --dir ./test_docs`，它会先构建前端。直接运行 `bin/md-open.js`、使用 `npm link` 或从源码用 PM2 启动时，请先执行 `npm run build`。
 - **前端热更新**：先在一个终端启动本地后端（默认端口 `51221`），再在另一个终端运行 `npm run dev`，打开 Vite 输出的网址。后端使用其他端口时可设置 `MD_VIEW_BACKEND`。开发代理保持只读；写入功能在 Express 的同源页面测试，不放宽本地写入检查。
-- **打包**：`npm pack` 自动生成并打包 `dist`。安装生成的 npm 包后可直接运行 `md-view`，不需要另装 Vite 或运行构建。
+- **打包**：`npm pack` 自动生成并打包 `dist`。安装生成的 npm 包后可直接运行 `md-open`，不需要另装 Vite 或运行构建。
 
 ## 许可证
 
 ISC
+
+## 发布到 npm
+
+确认登录的 npm 账户拥有 `@aksu` 发布权限，然后在源码仓库根目录运行：
+
+```sh
+npm pack --dry-run
+npm publish --access public
+```
+
+打包会先构建前端；发布配置指向 npm 官方 registry。

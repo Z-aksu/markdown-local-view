@@ -645,7 +645,7 @@ test('the real CLI manages workspace config and honors browser and editor option
     await once(probe, 'listening');
     const { port } = probe.address();
     await new Promise(resolve => probe.close(resolve));
-    const cli = path.join(__dirname, '../bin/doc-server.js');
+    const cli = path.join(__dirname, '../bin/md-open.js');
     async function start(cwd, directoryArgs = [], initialAgentKey) {
         const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^MD_VIEW_AI_/i.test(key)));
         if (initialAgentKey) env.MD_VIEW_AI_SETUP_KEY = initialAgentKey;

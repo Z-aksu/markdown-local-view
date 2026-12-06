@@ -1,13 +1,13 @@
 {
-  "name": "markdown-view",
+  "name": "@aksu/md-open",
   "version": "1.0.0",
   "description": "A CLI tool to view Markdown files in a directory tree structure",
   "main": "src/server.js",
   "bin": {
-    "md-view": "./bin/doc-server.js"
+    "md-open": "./bin/md-open.js"
   },
   "scripts": {
-    "start": "node bin/doc-server.js",
+    "start": "node bin/md-open.js",
     "test": "node --test --test-concurrency=1",
     "benchmark": "node scripts/benchmark.js",
     "dev": "vite",
@@ -64,5 +64,9 @@
   },
   "engines": {
     "node": ">=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   }
 }
