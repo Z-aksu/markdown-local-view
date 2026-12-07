@@ -1,8 +1,8 @@
 const path = require('node:path');
-const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown', '.mdown', '.mkdn', '.mkd', '.mdwn']);
+const { markdownExtensions } = require('./markdown-extensions.mjs');
 
 function isMarkdownFile(fileName) {
-    return MARKDOWN_EXTENSIONS.has(path.extname(fileName).toLowerCase());
+    return markdownExtensions.has(path.extname(fileName).toLowerCase());
 }
 
 module.exports = { isMarkdownFile };

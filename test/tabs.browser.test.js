@@ -195,6 +195,9 @@ test('open tab dropdown in a real browser', async t => {
         await active.focus();
         await page.keyboard.press('Shift+F10');
         await tabMenu.waitFor();
+        const share = tabMenu.getByRole('menuitem', { name: 'Share document' });
+        assert.equal(await share.evaluate(item => item === document.activeElement), true);
+        await page.keyboard.press('ArrowDown');
         assert.equal(await left.evaluate(item => item === document.activeElement), true);
         await page.keyboard.press('ArrowDown');
         assert.equal(await other.evaluate(item => item === document.activeElement), true);
@@ -212,10 +215,11 @@ test('open tab dropdown in a real browser', async t => {
         assert.equal(await left.isDisabled(), true);
         assert.equal(await right.isDisabled(), true);
         assert.equal(await other.isDisabled(), true);
+        await page.keyboard.press('End');
         await page.keyboard.press('Enter');
         await page.locator('#markdown-content .empty-state').waitFor();
         assert.equal(await page.locator('#tabs .tab').count(), 0);
-        assert.equal(await page.locator('#sidebar-toggle').evaluate(button => button === document.activeElement), true);
+        assert.equal(await page.locator('#file-sidebar-toggle').evaluate(button => button === document.activeElement), true);
         assert.equal(new URL(page.url()).hash, '');
         await page.reload();
         await page.locator('#markdown-content .empty-state').waitFor();
@@ -259,6 +263,17 @@ test('open tab dropdown in a real browser', async t => {
             await fs.mkdir(process.env.MARKDOWN_VIEW_SCREENSHOTS, { recursive: true });
             await page.screenshot({ path: path.join(process.env.MARKDOWN_VIEW_SCREENSHOTS, 'mobile-tabs-dropdown.png') });
         }
+        const actions = page.getByRole('button', { name: 'Actions for a.md', exact: true });
+        await actions.scrollIntoViewIfNeeded();
+        const actionsBox = await actions.boundingBox();
+        assert.ok(actionsBox.width >= 44 && actionsBox.height >= 44);
+        await actions.tap();
+        const contextMenu = page.getByRole('menu', { name: 'Actions for a.md' });
+        await contextMenu.getByRole('menuitem', { name: 'Share document' }).waitFor();
+        assert.equal(await page.locator('#tabs .tab.active').getAttribute('data-path'), paths.at(-1));
+        await page.keyboard.press('Escape');
+        await contextMenu.waitFor({ state: 'hidden' });
+        await page.locator('#tabs-overflow-toggle').tap();
         await page.locator('.tabs-overflow-item').first().tap();
         await page.waitForFunction(() => document.querySelector('#tabs .tab.active')?.dataset.path === 'a.md');
         await page.waitForFunction(() => {
@@ -308,6 +323,9 @@ test('open tab dropdown in a real browser', async t => {
         assert.equal(await panel.isVisible(), true);
         await page.keyboard.press('End');
         await page.keyboard.press('Tab');
+        const lastActions = page.locator('.tabs-overflow-row-menu').last();
+        assert.equal(await lastActions.evaluate(button => button === document.activeElement), true);
+        await page.keyboard.press('Tab');
         const lastClose = page.locator('.tabs-overflow-row-close').last();
         assert.equal(await lastClose.evaluate(button => button === document.activeElement), true);
         await page.keyboard.press('Tab');
@@ -341,11 +359,11 @@ test('open tab dropdown in a real browser', async t => {
         await page.locator('#markdown-content .empty-state').waitFor();
         assert.equal(await page.locator('#tabs .tab').count(), 0);
         assert.equal(await toggle.isVisible(), false);
-        assert.equal(await page.locator('#mobile-menu-toggle').evaluate(button => button === document.activeElement), true);
+        assert.equal(await page.locator('#file-sidebar-toggle').evaluate(button => button === document.activeElement), true);
         assert.equal(new URL(page.url()).hash, '');
         await page.reload();
         await page.locator('#markdown-content .empty-state').waitFor();
-        await page.locator('#mobile-menu-toggle').tap();
+        await page.locator('#file-sidebar-toggle').tap();
         await page.getByRole('link', { name: 'a.md', exact: true }).tap();
         await page.getByRole('heading', { name: 'a.md', exact: true }).waitFor();
         assert.deepEqual(await page.locator('#tabs .tab-title').allTextContents(), ['a.md']);
@@ -375,10 +393,10 @@ test('open tab dropdown in a real browser', async t => {
 
     await t.test('the control disappears as soon as tabs fit, including its own reserved width', async () => {
         const page = await makePage(paths.slice(0, 3));
-        // The fixed share link reserves space independently of the overflow control.
-        const { width: shareWidth } = await page.locator('.share-document').boundingBox();
+        const [files, landscape] = await Promise.all(['#file-sidebar-toggle', '#landscape-toggle'].map(selector => page.locator(selector).boundingBox()));
+        const reservedWidth = Math.ceil(files.width + landscape.width);
         await page.locator('#tabs-overflow-toggle').tap();
-        await page.setViewportSize({ width: 480 + Math.ceil(shareWidth), height: 844 });
+        await page.setViewportSize({ width: 480 + reservedWidth, height: 844 });
         await page.locator('#tabs-overflow').waitFor({ state: 'hidden' });
         assert.equal(await page.locator('#tabs-overflow-panel').isVisible(), false);
         await page.setViewportSize({ width: 320, height: 844 });
@@ -391,7 +409,7 @@ test('open tab dropdown in a real browser', async t => {
         assert.ok(closeBox.width >= 44 && closeBox.height >= 44, 'the active tab has a full touch target');
         await closeActive.tap();
         await page.waitForFunction(() => document.querySelectorAll('#tabs .tab').length === 2);
-        await page.setViewportSize({ width: 390 + Math.ceil(shareWidth), height: 844 });
+        await page.setViewportSize({ width: 390 + reservedWidth, height: 844 });
         await page.locator('#tabs-overflow').waitFor({ state: 'hidden' });
         await page.locator('#tabs .tab.active .tab-close').tap();
         await page.locator('#tabs .tab.active .tab-close').tap();
@@ -399,15 +417,15 @@ test('open tab dropdown in a real browser', async t => {
         assert.equal(await page.locator('#tabs-overflow-toggle').isVisible(), false);
     });
 
-    await t.test('desktop sidebar resizing and collapse recalculate overflow', async () => {
+    await t.test('the document toolbar keeps its width when the sidebar changes', async () => {
         const page = await makePage(paths.slice(0, 4), 990, false);
         assert.equal(await page.locator('#tabs-overflow-toggle').isVisible(), false);
         await page.locator('#drag-resizer').hover();
         await page.mouse.down();
         await page.mouse.move(450, 300);
         await page.mouse.up();
-        await page.locator('#tabs-overflow-toggle').waitFor({ state: 'visible' });
-        await page.locator('#sidebar-toggle').click();
+        assert.equal(await page.locator('#tabs-overflow-toggle').isVisible(), false);
+        await page.locator('#file-sidebar-toggle').click();
         await page.locator('#tabs-overflow').waitFor({ state: 'hidden' });
     });
 
@@ -432,7 +450,7 @@ test('open tab dropdown in a real browser', async t => {
         });
         await page.route('**/api/content?path=%3Cb%3Eliteral.md', route => route.fulfill({ json: { html: '<h1>Literal filename</h1>' } }));
         await page.reload();
-        await page.locator('#mobile-menu-toggle').tap();
+        await page.locator('#file-sidebar-toggle').tap();
         await page.getByRole('link', { name: literal }).tap();
         await page.getByRole('heading', { name: 'Literal filename' }).waitFor();
         await page.locator('#tabs-overflow-toggle').tap();

@@ -13,6 +13,10 @@
         document.documentElement.dataset.viewerMode = 'share';
         return;
       }
+      if (location.pathname.startsWith('/edit/')) {
+        document.documentElement.dataset.viewerMode = 'editor';
+        return;
+      }
       const mobile = matchMedia('(max-width: 768px), (max-height: 768px) and (pointer: coarse)').matches;
       let collapsed = mobile;
       try { collapsed ||= localStorage.getItem('markdown-view.sidebar-collapsed.v1') === 'true'; } catch (_) {}

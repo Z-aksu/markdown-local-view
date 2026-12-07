@@ -79,8 +79,12 @@ test('live preview follows external saves across documents and browser instances
     await guideLink.click();
     await unchanged;
     await until(() => streams.size === 1);
+    await wait(1100);
     const beforeIrrelevant = contentRequests;
     await Promise.all(unrelated.map(name => write(name, '# Background edit')));
+    // An in-place write can briefly truncate the document before restoring the same bytes.
+    await fs.truncate(path.join(root, 'guide.md'));
+    await wait(500);
     await writeGuide('Original guide');
     await wait(1250);
     assert.equal(contentRequests, beforeIrrelevant);
@@ -92,6 +96,11 @@ test('live preview follows external saves across documents and browser instances
     assert.equal(await scroll.evaluate(element => element.scrollTop), 640);
     assert.equal(new URL(page.url()).hash, '#file/guide.md#anchor');
     assert.equal(treeDownloads, 1);
+
+    await write('guide.md', '');
+    await page.locator('.blank-document').waitFor();
+    await writeGuide('Restored from a blank file');
+    await hasHeading('Restored from a blank file');
 
     const beforeBurst = contentRequests;
     for (let index = 0; index < 18; index++) {

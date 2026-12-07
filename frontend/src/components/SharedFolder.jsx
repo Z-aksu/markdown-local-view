@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon, TreeItemIcon } from './Icon.jsx';
 import { SharedArticleContent } from './SharedArticle.jsx';
 import { useSidebar } from '../reader/layout.js';
-import { documentHash, fileName, readHash } from '../reader/session.mjs';
+import { fileName } from '../reader/session.mjs';
 import { useSharedResource } from '../reader/shared-resource.js';
 import { filesIn, parents, sortedTree } from '../reader/workspace.js';
+import { DOCUMENT_HASH_PREFIX, documentHash, readHash } from '../../../src/viewer-routes.mjs';
 
 function readTree(items) {
     if (!Array.isArray(items)) throw new Error('Invalid folder response');
@@ -26,7 +27,7 @@ export function SharedFolder({ folder, token, text }) {
     const { mobile, collapsed, setCollapsed } = useSidebar('markdown-view.shared-sidebar-collapsed.v1');
     const openButton = useRef(null);
     const closeButton = useRef(null);
-    const wanted = hash ? (hash.startsWith('#file/') ? readHash(hash).path : '') : tree && defaultDocument(tree, allowed);
+    const wanted = hash ? (hash.startsWith(DOCUMENT_HASH_PREFIX) ? readHash(hash).path : '') : tree && defaultDocument(tree, allowed);
     const active = allowed.has(wanted) ? wanted : null;
     const name = fileName(folder) || text.sharedFolder;
 

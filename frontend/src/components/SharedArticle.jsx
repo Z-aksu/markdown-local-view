@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { fileName, readHash, shareHref } from '../reader/session.mjs';
+import { fileName } from '../reader/session.mjs';
 import { createEntry, goToAnchor, ImagePreview } from './MarkdownPane.jsx';
+import { useResourcePathHint } from './ResourcePathHint.jsx';
 import { useSharedResource } from '../reader/shared-resource.js';
 import { rememberSharedScroll } from '../reader/share-scroll.mjs';
+import { DOCUMENT_HASH_PREFIX, readHash, shareHref } from '../../../src/viewer-routes.mjs';
 
 function readArticle({ html }) {
     if (typeof html !== 'string') throw new Error('Invalid document response');
@@ -10,7 +12,7 @@ function readArticle({ html }) {
 }
 
 function documentHashFor(path, hash) {
-    return hash.startsWith('#file/') && readHash(hash).path === path;
+    return hash.startsWith(DOCUMENT_HASH_PREFIX) && readHash(hash).path === path;
 }
 
 export function SharedArticle(props) {
@@ -33,19 +35,19 @@ export function SharedArticleContent({ path, token, folder, allowedDocuments, te
     const { result, retry } = useSharedResource(path?.trim() ? `${endpoint}?${params}` : null, Boolean(token), readArticle);
 
     const html = result?.data;
+    const pathHint = useResourcePathHint(path, html);
     useLayoutEffect(() => {
         if (html === undefined) return;
-        const entry = createEntry(html, text);
-        const { node } = entry;
         // Markdown links stay in the standalone reader, without opening a library session.
-        for (const link of node.querySelectorAll('a[href^="#file/"]')) {
+        const entry = createEntry(html, text, { rewriteLink: link => {
             const target = readHash(link.getAttribute('href'));
             if (folder) {
                 if (!allowedDocuments.has(target.path)) link.replaceWith(...link.childNodes);
             } else if (target.path === path) link.setAttribute('href', `#${encodeURIComponent(target.anchor ?? '')}`);
             else if (token) link.replaceWith(...link.childNodes);
-            else link.setAttribute('href', shareHref(target.path, target.anchor));
-        }
+            else link.setAttribute('href', shareHref(target));
+        } });
+        const { node } = entry;
         slot.current.append(node);
         const scroll = content.current;
         const acceptsHash = folder ? hash => documentHashFor(path, hash) : undefined;
@@ -91,9 +93,10 @@ export function SharedArticleContent({ path, token, folder, allowedDocuments, te
                 {!path?.trim() || result?.unavailable ? <p className="loading-state error-state" role="alert">{text.sharedDocumentUnavailable}</p>
                     : result?.error ? <div className="loading-state error-state"><p role="alert">{text.loadContentError}</p><button className="retry-button" type="button" onClick={retry}>{text.retry}</button></div>
                     : html === undefined ? <div className="loading-state" role="status"><span className="loading-spinner" aria-hidden="true"/>{text.loading}</div>
-                    : <div ref={slot} className="markdown-slot"/>}
+                    : <div ref={slot} className="markdown-slot" {...pathHint.handlers}/>}
             </article>
         </main>
+        {pathHint.tooltip}
         <ImagePreview image={image} close={closeImage} text={text}/>
     </>;
 }

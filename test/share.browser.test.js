@@ -32,7 +32,6 @@ test('standalone article sharing in a browser', async t => {
 
     const stateKey = 'markdown-view.tabs.v1';
     const content = '#markdown-content';
-    const share = '.share-document';
     const libraryUi = '#sidebar, #tabs, .content-toolbar, .resizer, #new-root-file, #sidebar-backdrop';
     const urlFor = file => `${base}/share?${new URLSearchParams({ path: file })}`;
     const heading = (page, label) => page.getByRole('heading', { name: label, exact: true });
@@ -41,23 +40,23 @@ test('standalone article sharing in a browser', async t => {
         return y >= 0 && y < 60;
     }, id);
 
-    await t.test('shares the active article in a new tab without changing the original reader', async st => {
+    await t.test('shares an inactive tab in a new tab without changing the original reader', async st => {
         const context = await browser.newContext({ viewport: { width: 1300, height: 850 } });
         st.after(() => context.close());
         const page = await context.newPage();
         await page.goto(base);
         await heading(page, '选择文件阅读').waitFor();
-        assert.equal(await page.locator(share).count(), 0);
-        for (const [file, label] of [[other, '另一篇'], [article, '分享的文章']]) {
+        for (const [file, label] of [[article, '分享的文章'], [other, '另一篇']]) {
             await page.evaluate(file => { location.hash = `#file/${encodeURIComponent(file)}`; }, file);
             await heading(page, label).waitFor();
         }
         assert.equal(await page.locator('#tabs .tab').count(), 2);
-        assert.equal(await page.locator(share).innerText(), '分享');
-        await page.waitForFunction(({ stateKey, article }) => JSON.parse(localStorage.getItem(stateKey))?.activePath === article, { stateKey, article });
+        assert.equal(await page.locator('.share-document').count(), 0);
+        await page.waitForFunction(({ stateKey, other }) => JSON.parse(localStorage.getItem(stateKey))?.activePath === other, { stateKey, other });
         const originalUrl = page.url();
         const originalState = await page.evaluate(key => localStorage.getItem(key), stateKey);
-        const [shared] = await Promise.all([context.waitForEvent('page'), page.locator(share).click()]);
+        await page.getByRole('tab', { name: '分享 示例 #100%+.md' }).click({ button: 'right' });
+        const [shared] = await Promise.all([context.waitForEvent('page'), page.getByRole('menuitem', { name: '分享文档', exact: true }).click()]);
         await heading(shared, '分享的文章').waitFor();
         assert.equal(shared.url(), urlFor(article));
         assert.equal(await shared.title(), '分享 示例 #100%+.md · Markdown 阅读器');
@@ -66,7 +65,7 @@ test('standalone article sharing in a browser', async t => {
         assert.equal(await shared.locator(`${content} h1`).count(), 1);
         assert.equal(await shared.evaluate(key => sessionStorage.getItem(key), stateKey), null);
         assert.equal(page.url(), originalUrl);
-        assert.equal(await page.locator('#tabs .tab.active').getAttribute('data-path'), article);
+        assert.equal(await page.locator('#tabs .tab.active').getAttribute('data-path'), other);
         assert.equal(await page.evaluate(key => localStorage.getItem(key), stateKey), originalState);
 
         await shared.locator('.katex').waitFor();
@@ -105,10 +104,15 @@ test('standalone article sharing in a browser', async t => {
 
         await page.goto(`${base}/#file/${encodeURIComponent(article)}`);
         await heading(page, '分享的文章').waitFor();
-        assert.equal(await page.locator(`${share} .share-document-label`).isVisible(), false);
-        assert.equal(await page.getByRole('link', { name: '分享当前文章（在新页签打开）' }).isVisible(), true);
-        const [tabs, link, landscape] = await Promise.all(['#tabs', share, '#landscape-toggle'].map(selector => page.locator(selector).boundingBox()));
-        assert.ok(link.width >= 44 && link.x >= tabs.x + tabs.width && landscape.x >= link.x + link.width);
+        assert.equal(await page.locator('.share-document').count(), 0);
+        await page.getByRole('button', { name: '打开文档菜单' }).tap();
+        const trigger = page.getByRole('button', { name: '操作：分享 示例 #100%+.md', exact: true });
+        await trigger.tap();
+        const share = page.getByRole('menuitem', { name: '分享文档', exact: true });
+        assert.ok((await share.boundingBox()).height >= 44);
+        const [shared] = await Promise.all([context.waitForEvent('page'), share.tap()]);
+        await heading(shared, '分享的文章').waitFor();
+        assert.equal(shared.url(), urlFor(article));
     });
 
     await t.test('remembers each article on reload and reopen without overriding a new heading link', async st => {

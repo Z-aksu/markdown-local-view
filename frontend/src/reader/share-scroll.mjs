@@ -1,4 +1,5 @@
-import { readHash, readStorage, writeStorage } from './session.mjs';
+import { readHash } from '../../../src/viewer-routes.mjs';
+import { readStorage, writeStorage } from './session.mjs';
 
 const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 const inputEvents = ['wheel', 'touchstart', 'pointerdown'];

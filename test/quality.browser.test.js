@@ -28,6 +28,7 @@ test('reader quality in a real browser', { timeout: 90_000 }, async t => {
     await fs.writeFile(path.join(root, guide), [
         '# **数学与逻辑**', '', '[同页锚点](#%E9%94%9A%E7%82%B9)', '',
         '[跨页锚点](../%E5%8F%A6%E4%B8%80%E9%A1%B5.md#%E7%AC%AC%E4%BA%8C%E8%8A%82)', '',
+        '[![链接图片](has%20space.png)](../%E5%8F%A6%E4%B8%80%E9%A1%B5.md)', '',
         '![图片 $不渲染$](has%20space.png "图片放大")', '', fixture,
         '## 宽内容', '', '| 甲 | 乙 | 丙 | 丁 | 戊 | 己 |', '| - | - | - | - | - | - |', '| 1 | 2 | 3 | 4 | 5 | 6 |', '',
         '```txt', 'long-code-'.repeat(30), '```', '',
@@ -120,7 +121,7 @@ test('reader quality in a real browser', { timeout: 90_000 }, async t => {
             await heading.waitFor();
             await article(page).locator('.katex-display').last().waitFor();
             const geometry = await article(page).evaluate(element => {
-                const wide = [element.querySelector('table:nth-of-type(2)'), [...element.querySelectorAll('pre')].at(-1),
+                const wide = [element.querySelectorAll('.md-table-scroll')[1], [...element.querySelectorAll('pre')].at(-1),
                     [...element.querySelectorAll('.katex-display')].at(-1), [...element.querySelectorAll('p > .md-math[data-display="false"]')].find(node => node.textContent.includes('longinlinelonginline'))];
                 return {
                     viewport: document.documentElement.clientWidth,
@@ -190,10 +191,24 @@ test('reader quality in a real browser', { timeout: 90_000 }, async t => {
         const expected = `#file/${encodeURIComponent(next)}#${encodeURIComponent('第二节')}`;
         assert.equal(new URL(page.url()).hash, expected);
         await page.reload();
-        await page.waitForFunction(() => document.querySelector('.content').scrollTop > 300);
+        await page.waitForFunction(() => document.querySelector('.content')?.scrollTop > 300);
         await page.goBack();
         await article(page).getByRole('heading', { name: '数学与逻辑' }).waitFor();
         assert.equal(await scrollTop(page), 0);
+    });
+
+    await t.test('linked images follow the same destination with a pointer or the keyboard', async subtest => {
+        const page = await open(subtest, {}, guideHash);
+        const link = article(page).getByRole('link', { name: '链接图片', exact: true });
+        await link.waitFor();
+        assert.equal(await link.locator('img').getAttribute('tabindex'), null);
+        assert.equal(await link.locator('img').getAttribute('role'), null);
+        await link.press('Enter');
+        await article(page).getByRole('heading', { name: '另一页', exact: true }).waitFor();
+        assert.equal(await page.getByRole('dialog', { name: 'Image preview' }).count(), 0);
+        await page.goBack();
+        await link.click();
+        await article(page).getByRole('heading', { name: '另一页', exact: true }).waitFor();
     });
 
     await t.test('mobile folder selection dismisses the drawer and keyboard image preview restores focus', async subtest => {
@@ -201,7 +216,7 @@ test('reader quality in a real browser', { timeout: 90_000 }, async t => {
         await page.getByRole('button', { name: 'Open document menu' }).click();
         await page.getByRole('button', { name: 'file', exact: true }).click();
         await page.getByRole('link', { name: /100% #中文/ }).click();
-        assert.equal(await page.locator('#mobile-menu-toggle').getAttribute('aria-expanded'), 'false');
+        assert.equal(await page.locator('#file-sidebar-toggle').getAttribute('aria-expanded'), 'false');
         assert.equal(await page.locator('#sidebar').evaluate(node => node.inert), true);
         const image = article(page).getByRole('button', { name: /^图片 \$不渲染\$/ });
         await image.waitFor();

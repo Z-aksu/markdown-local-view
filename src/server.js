@@ -6,6 +6,7 @@ const path = require('path');
 const { marked, Marked } = require('marked');
 const { createMathExtensions, mathHooks } = require('./markdown-math.mjs');
 const { isMarkdownFile } = require('./markdown-file');
+const { attachmentPath, attachmentKind, displayResourcePath, localFileReference } = require('./editor-contract.mjs');
 const open = require('open');
 const { DEFAULT_CONFIG, isConfigPath, loadSigningKey, loadWorkspaceConfig } = require('./workspace-config');
 const { canManage, installManagement, isLocalRequest } = require('./document-management');
@@ -13,6 +14,7 @@ const { createLivePreview, MAX_LIVE_BYTES } = require('./live-preview');
 const { createAuthentication, matchesSignature, signature } = require('./authentication');
 const { installAssistant } = require('./assistant/routes');
 const { getViewerMessages, renderViewerPage } = require('./viewer-locale');
+const { ARTICLE_SHARE_REQUEST, EDIT_PATH_PREFIX, FOLDER_SHARE_REQUEST, SHARE_PATH, documentHash, isSharePath, shareHref } = require('./viewer-routes.mjs');
 
 const FRONTEND_PATH = path.join(__dirname, '../dist');
 
@@ -81,7 +83,7 @@ function isLocalHref(href) {
 }
 
 function documentFragment(documentPath, hash) {
-    return `#file/${encodeURIComponent(documentPath)}${hash ? `#${encodeURIComponent(decodeUrlComponent(hash.slice(1)))}` : ''}`;
+    return documentHash(documentPath, hash ? decodeUrlComponent(hash.slice(1)) : null);
 }
 
 function imageAltText(tokens) {
@@ -91,11 +93,17 @@ function imageAltText(tokens) {
     }).join('');
 }
 
-function createMarkdownRenderer(documentPath, assetUrl, { allowDocument = () => true, allowExternal = () => true } = {}) {
+function createMarkdownRenderer(documentPath, assetUrl, {
+    allowDocument = () => true, allowExternal = () => true, showUnavailablePaths = true
+} = {}) {
     const renderer = new marked.Renderer();
     const usedHeadingIds = new Set();
     const nextHeadingSuffix = new Map();
     renderer.html = token => escapeHtml(token.raw ?? token.text ?? '');
+    // Retain the soft break in textContent for heading IDs and the editor's scroll anchors.
+    renderer.br = ({ raw }) => /^ ?\n/.test(raw) ? '<br>\n' : '<br>';
+    renderer.space = ({ blankLines }) => blankLines
+        ? `<div class="md-blank-lines" aria-hidden="true" style="--md-blank-lines:${blankLines}"></div>\n` : '';
 
     renderer.image = token => {
         let href = token.href;
@@ -107,7 +115,7 @@ function createMarkdownRenderer(documentPath, assetUrl, { allowDocument = () => 
             const { pathname, suffix } = splitHref(href);
             const assetPath = resolveDocumentPath(documentPath, decodeUrlComponent(pathname));
             if (!pathname || !assetPath) return '';
-            href = assetUrl(assetPath, suffix);
+            href = assetUrl(assetPath, suffix, 'image');
             if (!href) return '';
         }
         const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
@@ -117,24 +125,33 @@ function createMarkdownRenderer(documentPath, assetUrl, { allowDocument = () => 
     renderer.link = function (token) {
         let href = token.href;
         const label = this.parser.parseInline(token.tokens);
-        if (!href) return label;
+        if (!href) return /\(<>\)$/.test(token.raw)
+            ? `<span class="md-attachment md-attachment--${attachmentKind(token.text)}" data-unresolved-resource>${label}</span>` : label;
+        const attachment = attachmentPath(href);
+        const style = attachment ? ` class="md-attachment md-attachment--${attachmentKind(attachment)}"` : '';
+        const path = attachment ? escapeHtml(displayResourcePath(href)) : '';
+        const pathHint = path ? ` data-resource-path="${path}" aria-description="${path}"` : '';
+        const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
+        const unavailable = () => attachment
+            ? `<span${style}${showUnavailablePaths && pathHint ? ` tabindex="0"${pathHint}${title}` : ''}>${label}</span>` : label;
+        if (localFileReference(href)) return unavailable();
         if (href.startsWith('#')) {
             href = documentFragment(documentPath, href);
         } else if (isExternalHref(href)) {
-            if (!allowExternal(href)) return label;
+            if (!allowExternal(href)) return unavailable();
         } else {
             if (!isLocalHref(href)) return label;
             const { pathname, suffix } = splitHref(href);
             const target = resolveDocumentPath(documentPath, decodeUrlComponent(pathname));
-            if (!target) return label;
+            if (!target) return unavailable();
             const { hash } = splitSuffix(suffix);
-            href = isMarkdownFile(target)
+            href = isMarkdownFile(target) && !attachment
                 ? (allowDocument(target) ? documentFragment(target, hash) : null)
-                : assetUrl(target, suffix);
-            if (!href) return label;
+                : assetUrl(target, suffix, 'link');
+            if (!href) return unavailable();
         }
-        const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
-        return `<a href="${escapeHtml(href)}"${title}>${label}</a>`;
+        const download = attachment && !isExternalHref(href) ? ' download' : '';
+        return `<a href="${escapeHtml(href)}"${style}${pathHint}${title}${download}>${label}</a>`;
     };
 
     renderer.heading = function ({ tokens, depth }) {
@@ -175,13 +192,62 @@ function slugifyHeading(value) {
         .replace(/\s+/g, '-');
 }
 
-const markdown = new Marked({ extensions: createMathExtensions(escapeHtml), hooks: mathHooks });
+function trailingLineBreaks(raw) {
+    let breaks = 0;
+    for (let index = raw.length - 1; index >= 0; index--) {
+        const character = raw[index];
+        if (character === '\n') breaks++;
+        else if (character !== ' ' && character !== '\t') break;
+    }
+    return breaks;
+}
+
+function preserveBlankLines(tokens) {
+    if (!tokens.some(token => token.type !== 'space' && token.type !== 'def')) return tokens;
+    const blocks = [];
+    let breaks = 0;
+    const addSpace = blankLines => {
+        if (blankLines > 0) blocks.push({ type: 'space', raw: '', blankLines });
+    };
+    for (const token of tokens) {
+        if (token.type === 'space') {
+            breaks += trailingLineBreaks(token.raw);
+            continue;
+        }
+        // Between blocks, the first break ends the line and the second is the usual paragraph separator.
+        addSpace(breaks - (blocks.length ? 2 : 0));
+        if (token.type === 'blockquote') token.tokens = preserveBlankLines(token.tokens);
+        if (token.type === 'list') {
+            for (const item of token.items) item.tokens = preserveBlankLines(item.tokens);
+        }
+        blocks.push(token);
+        // Marked can attach a break to the preceding block. Code retains its own internal newlines.
+        breaks = token.type === 'code' ? 0 : trailingLineBreaks(token.raw);
+    }
+    addSpace(breaks - 1);
+    return blocks;
+}
+
+const markdown = new Marked({ extensions: createMathExtensions(escapeHtml), hooks: { ...mathHooks, processAllTokens: preserveBlankLines } });
 
 function renderMarkdown(content, documentPath, assetUrl = (target, suffix) => `/assets/${encodeAssetPath(target)}${suffix}`, linkPolicy) {
     return markdown.parse(String(content).replace(/^\uFEFF/, ''), {
         gfm: true,
+        breaks: true,
         renderer: createMarkdownRenderer(documentPath, assetUrl, linkPolicy)
     });
+}
+
+function referencedAssets(source, documentPath, { includeDocumentLinks = false, imagesOnly = false } = {}) {
+    const paths = new Set();
+    renderMarkdown(source, documentPath, (target, _suffix, type) => {
+        if (!imagesOnly || type === 'image') paths.add(target);
+        return '';
+    }, { allowDocument: target => {
+        if (includeDocumentLinks) paths.add(target);
+        return false;
+    } });
+    return paths;
 }
 
 // Helper to get file tree. Directories without Markdown descendants are omitted,
@@ -364,7 +430,8 @@ function folderSharing(app, rootPath, config, key) {
                 return `/api/shared/folder/asset?${query}${splitSuffix(suffix).hash}`;
             }, {
                 allowDocument: target => documentInFolder(folder, target),
-                allowExternal: href => allowFolderExternalUrl(href, hostname)
+                allowExternal: href => allowFolderExternalUrl(href, hostname),
+                showUnavailablePaths: false
             });
             return res.json({ html });
         } catch { return unavailable(res); }
@@ -390,7 +457,7 @@ function folderSharing(app, rootPath, config, key) {
         const folder = req.query.path;
         try {
             if (await directory(await fs.realpath(rootPath), folder)) {
-                return res.redirect(303, `/share?${new URLSearchParams({ folder, token: folderToken(folder) })}`);
+                return res.redirect(303, shareHref({ folder, token: folderToken(folder) }));
             }
         } catch { /* A missing or unreadable directory has no share link. */ }
         return unavailable(res);
@@ -450,7 +517,7 @@ function createApp(targetDir = process.cwd(), options = {}) {
         const result = await readDocument(fullPath, true);
         if (result.tooLarge) return null;
         if (!result.revision) throw new Error('Document unavailable');
-        return result.revision;
+        return { revision: result.revision, empty: result.bytes.length === 0 };
     });
     app.locals.closeLivePreview = preview.close;
 
@@ -469,11 +536,11 @@ function createApp(targetDir = process.cwd(), options = {}) {
     app.get('/api/viewer-config', (req, res) => {
         res.set('Cache-Control', 'no-store').json({ language, messages: getViewerMessages(language) });
     });
-    app.get(['/', '/index.html', '/share'], async (req, res, next) => {
+    app.get(['/', '/index.html', `${EDIT_PATH_PREFIX}*`, SHARE_PATH], async (req, res, next) => {
         try {
             // A rebuilt viewer can replace the hashed assets while this server is still running.
             const template = await fs.readFile(path.join(FRONTEND_PATH, 'index.html'), 'utf8');
-            if (auth || /^\/share\/?$/i.test(req.path)) res.set({ 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' });
+            if (auth || isSharePath(req.path)) res.set({ 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' });
             res.set('Content-Language', language).set('Cache-Control', 'no-store').type('html').send(renderViewerPage(template, language));
         } catch (error) {
             if (error.code !== 'ENOENT') return next(error);
@@ -504,7 +571,7 @@ function createApp(targetDir = process.cwd(), options = {}) {
                 if (notModified(req, res, sharedRevision)) return;
                 const html = renderMarkdown(bytes.toString('utf8'), documentPath, (target, suffix) => publicAsset(target)
                     ? `/api/shared/asset?${new URLSearchParams({ path: target, token: assetToken(target) })}${splitSuffix(suffix).hash}`
-                    : null);
+                    : null, { showUnavailablePaths: false });
                 return res.json({ html });
             } catch {
                 return unavailable();
@@ -529,13 +596,13 @@ function createApp(targetDir = process.cwd(), options = {}) {
         });
         // All library API and ordinary assets registered below require a real session.
         app.use(['/api', '/assets'], auth.requireLogin);
-        app.get('/api/share-link', async (req, res) => {
+        app.get(ARTICLE_SHARE_REQUEST, async (req, res) => {
             res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
             const fullPath = documentRequest(req, res);
             if (!fullPath) return;
             try {
                 const { documentPath, status } = await markdownTarget(fullPath);
-                if (!status) return res.redirect(303, `/share?${new URLSearchParams({ path: documentPath, token: articleToken(documentPath) })}`);
+                if (!status) return res.redirect(303, shareHref({ path: documentPath, token: articleToken(documentPath) }));
             } catch { /* A missing or unreadable article has no share link. */ }
             return res.status(404).json({ error: 'File not found' });
         });
@@ -543,9 +610,9 @@ function createApp(targetDir = process.cwd(), options = {}) {
         // Embedders may use createApp without the CLI workspace/authentication setup.
         app.get('/api/auth/status', (req, res) => res.set('Cache-Control', 'no-store').json({ enabled: false }));
     }
-    app.get('/api/share-folder-link', createFolderLink);
+    app.get(FOLDER_SHARE_REQUEST, createFolderLink);
     installAssistant(app, options.assistant, auth);
-    installManagement(app, rootPath, config, options, auth, preview);
+    installManagement(app, rootPath, config, options, auth, preview, referencedAssets, renderMarkdown);
 
     // Keep asset URLs relative to the selected directory, including for paths
     // containing encoded separators or symlinks.

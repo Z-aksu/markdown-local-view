@@ -1,11 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, attachmentUrl, limits, query, readImage } from './api.js';
 import { AssistantReply } from './AssistantReply.jsx';
 import { TurnProgress } from './TurnProgress.jsx';
-import { ConversationHistory } from './ConversationHistory.jsx';
+import { ClearChatDialog } from './ClearChatDialog.jsx';
 import { Icon } from '../Icon.jsx';
-
-const emptyConversation = { sessionId: null, title: '', turns: [], before: null };
 
 function Images({ items, path, session }) {
     return <div className="mda-images">{items.map(item => {
@@ -30,7 +28,10 @@ function Proposal({ path, sessionId, turn, t, onApplied }) {
     }
     async function apply() {
         setBusy(true); setError(null);
-        try { await api('/apply', { path, sessionId, turnId: turn.id }); onApplied(turn.id); }
+        try {
+            await api('/apply', { path, sessionId, turnId: turn.id });
+            await onApplied(turn.id);
+        }
         catch (error) { setError(error.message); }
         finally { setBusy(false); }
     }
@@ -51,10 +52,9 @@ function Proposal({ path, sessionId, turn, t, onApplied }) {
     </div>;
 }
 
-export function Conversation({ path, t, draft }) {
-    const [sessionId, setSessionId] = useState(draft.session ?? null);
-    const [title, setTitle] = useState('');
-    const [historyOpen, setHistoryOpen] = useState(false);
+export function Conversation({ path, t, draft, onApplied }) {
+    const [sessionId, setSessionId] = useState(null);
+    const [confirmClear, setConfirmClear] = useState(false);
     const [turns, setTurns] = useState([]);
     const [before, setBefore] = useState(null);
     const [message, setMessage] = useState(draft.message);
@@ -69,32 +69,22 @@ export function Conversation({ path, t, draft }) {
     const files = useRef(null);
     const timeline = useRef(null);
     const follow = useRef(true);
-    const historyEntry = useRef(null);
-    const returnScroll = useRef(null);
-    const restoreFocus = useRef(false);
-    useLayoutEffect(() => {
-        if (historyOpen || !restoreFocus.current) return;
-        if (returnScroll.current !== null && timeline.current) timeline.current.scrollTop = returnScroll.current;
-        restoreFocus.current = false;
-        returnScroll.current = null;
-        historyEntry.current?.focus({ preventScroll: true });
-    }, [historyOpen]);
+    const composer = useRef(null);
 
     const load = useCallback(async (session, { older, poll, signal, recover } = {}) => {
         const ticket = ++sequence.current;
         if (!poll && !older) setLoading(true);
         try {
-            const data = session === null ? emptyConversation : await api(`/history?${query(path, session, older ? { before: older } : {})}`, undefined, signal).catch(error => {
+            const data = await api(`/history?${query(path, session, older ? { before: older } : {})}`, undefined, signal).catch(error => {
                 if (recover && session && error.message === 'notFound' && !signal?.aborted) {
-                    return emptyConversation;
+                    return api(`/history?${query(path)}`, undefined, signal);
                 }
                 throw error;
             });
             if (ticket !== sequence.current || signal?.aborted) return;
             const same = lastLoaded.current === data.sessionId;
-            draft.session = data.sessionId;
             lastLoaded.current = data.sessionId;
-            setSessionId(data.sessionId); setTitle(data.title);
+            setSessionId(data.sessionId);
             if (older || !poll || !same) setBefore(data.before);
             setTurns(previous => {
                 if (!same || (!older && !poll)) return data.turns;
@@ -105,7 +95,7 @@ export function Conversation({ path, t, draft }) {
         } catch (error) {
             if (ticket === sequence.current && !signal?.aborted) setError(error.message);
         } finally { if (ticket === sequence.current && !signal?.aborted) setLoading(false); }
-    }, [path, draft]);
+    }, [path]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -118,7 +108,7 @@ export function Conversation({ path, t, draft }) {
                 if (controller.signal.aborted) return;
                 setMessage(draft.message); setImages(draft.images); setBusy(false);
             }
-            await load(draft.session, { signal: controller.signal, recover: true });
+            await load(undefined, { signal: controller.signal });
         }
         void initialize();
         return () => { controller.abort(); sequence.current++; };
@@ -161,25 +151,6 @@ export function Conversation({ path, t, draft }) {
         if (list && !list.hidden && follow.current && !list.lastElementChild?.querySelector('.mda-activity[open]')) list.scrollTop = list.scrollHeight;
     }, [latestId, latestStatus, loading, message, images.length]);
 
-    function openHistory() {
-        returnScroll.current = timeline.current?.scrollTop ?? null;
-        setHistoryOpen(true);
-    }
-    function leaveHistory() {
-        restoreFocus.current = true;
-        setHistoryOpen(false);
-    }
-    function select(session, nextTitle = '') {
-        if (historyOpen) {
-            if (session !== sessionId) returnScroll.current = null;
-            leaveHistory();
-            if (session === sessionId) return;
-        }
-        draft.session = session;
-        setError(null); setSessionId(session); setTitle(nextTitle); setTurns([]); setBefore(null);
-        follow.current = true;
-        void load(session, { signal: requests.current?.signal });
-    }
     function track(action) {
         const pending = Promise.resolve().then(action).finally(() => {
             if (draft.pending === pending) draft.pending = null;
@@ -187,34 +158,23 @@ export function Conversation({ path, t, draft }) {
         draft.pending = pending;
         return pending;
     }
-    async function newSession() {
-        if (draft.pending) return;
+    async function clearChat() {
+        if (!sessionId || draft.pending || running) return;
         setBusy(true); setError(null);
         try {
-            const id = await track(async () => {
-                const result = await api('/sessions', { path });
-                draft.session = result.id;
-                return result.id;
+            await track(async () => {
+                await api('/history/clear', { path, sessionId });
+                draft.message = '';
+                for (const image of draft.images) URL.revokeObjectURL(image.url);
+                draft.images = [];
             });
-            if (!requests.current?.signal.aborted) select(id);
+            if (!requests.current?.signal.aborted) {
+                setMessage(''); setImages([]); setTurns([]); setBefore(null); setConfirmClear(false);
+                follow.current = true;
+                requestAnimationFrame(() => composer.current?.focus());
+            }
         } catch (error) { if (!requests.current?.signal.aborted) setError(error.message); }
         finally { if (!requests.current?.signal.aborted) setBusy(false); }
-    }
-
-    async function deleteHistorySession(item) {
-        const active = item.id === sessionId;
-        await track(async () => {
-            await api('/sessions/delete', { path, sessionId: item.id });
-            if (!active) return;
-            draft.session = null; // A deliberately blank conversation is different from an initial visit.
-            draft.message = '';
-            for (const image of draft.images) URL.revokeObjectURL(image.url);
-            draft.images = [];
-        });
-        if (active && !requests.current.signal.aborted) {
-            setMessage(''); setImages([]);
-            select(null);
-        }
     }
 
     function addImages(incoming) {
@@ -238,8 +198,7 @@ export function Conversation({ path, t, draft }) {
         try {
             const result = await track(async () => {
                 const values = await Promise.all(images.map(item => readImage(item.file)));
-                const accepted = await api('/turns', { path, sessionId, prompt: message, images: values });
-                draft.session = accepted.sessionId;
+                const accepted = await api('/turns', { path, sessionId, documentChat: true, prompt: message, images: values });
                 draft.message = '';
                 const used = new Set(images.map(image => image.id));
                 draft.images = draft.images.filter(image => !used.has(image.id));
@@ -248,7 +207,7 @@ export function Conversation({ path, t, draft }) {
             });
             if (requests.current?.signal.aborted) return;
             setMessage(draft.message); setImages(draft.images);
-            setSessionId(result.sessionId); setTitle(result.title);
+            setSessionId(result.sessionId);
             setTurns(previous => [...previous, result.turn]);
             lastLoaded.current = result.sessionId;
             await load(result.sessionId, { poll: true, signal: requests.current?.signal });
@@ -261,26 +220,21 @@ export function Conversation({ path, t, draft }) {
         catch (error) { setError(error.message); }
     }
     return <>
-        {historyOpen && <ConversationHistory path={path} t={t} currentId={sessionId} locked={busy || loading}
-            onBack={leaveHistory} onSelect={item => select(item.id, item.title)} onDelete={deleteHistorySession}
-            onRename={item => { if (item.id === sessionId) setTitle(item.title); }}/>}
-        <div className="mda-sessionbar" hidden={historyOpen}>
-            <button type="button" ref={historyEntry} className="mda-secondary mda-history-entry" onClick={openHistory}>
-                <Icon name="history" size={17}/>{t.sessions}<Icon name="right" size={13}/>
-            </button>
-            <span className="mda-session-title" title={title || t.untitled}>{title || t.untitled}</span>
-            <button type="button" className="mda-secondary" disabled={busy || loading} onClick={newSession}>＋ {t.newChat}</button>
-        </div>
-        <div className="mda-timeline" hidden={historyOpen} ref={timeline} onScroll={event => {
+        <div className="mda-timeline" ref={timeline} onScroll={event => {
             const node = event.currentTarget;
-            if (historyOpen) return;
             follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 36;
         }}>
             {before && <button type="button" className="mda-secondary mda-older" onClick={() => {
                 follow.current = false; void load(sessionId, { older: before, signal: requests.current?.signal });
             }}>{t.older}</button>}
             {loading && !turns.length && <p className="mda-empty" role="status">{t.loading}</p>}
-            {!loading && !turns.length && <div className="mda-empty"><span aria-hidden="true">#</span><h3>{t.empty}</h3><p>{t.emptyHelp}</p></div>}
+            {!loading && !turns.length && <div className="mda-greeting">
+                <div className="mda-greeting-message"><strong>{t.greeting}</strong><p>{t.emptyHelp}</p></div>
+                <div className="mda-starters">{t.starters.map(starter => <button key={starter} type="button" onClick={() => {
+                    changeMessage(starter);
+                    composer.current?.focus();
+                }}>{starter}</button>)}</div>
+            </div>}
             {turns.map(turn => <article className="mda-turn" key={turn.id}>
                 <div className="mda-user"><strong>{t.you}</strong><p>{turn.prompt || t.noMessage}</p>
                     {!!turn.attachments.length && <Images items={turn.attachments} path={path} session={sessionId}/>}</div>
@@ -290,16 +244,19 @@ export function Conversation({ path, t, draft }) {
                         ? <p className="mda-error" role="alert">{t.errors[turn.error] || t.errors.modelFailed}</p>
                         : <AssistantReply text={turn.reply}/>)}
                     {turn.hasProposal && <Proposal path={path} sessionId={sessionId} turn={turn} t={t}
-                        onApplied={id => setTurns(previous => previous.map(item => item.id === id ? { ...item, applied: true } : item))}/>}
+                        onApplied={async id => {
+                            await onApplied(path);
+                            setTurns(previous => previous.map(item => item.id === id ? { ...item, applied: true } : item));
+                        }}/>}
                 </div>
             </article>)}
         </div>
-        <form className="mda-form" hidden={historyOpen} ref={form} onSubmit={send} onDragOver={event => {
+        <form className="mda-form" ref={form} onSubmit={send} onDragOver={event => {
             if (event.dataTransfer.types.includes('Files')) event.preventDefault();
         }} onDrop={event => {
             if (event.dataTransfer.files.length) { event.preventDefault(); addImages(event.dataTransfer.files); }
         }}>
-            {error && <p className="mda-error" role="alert">{t.errors[error] || t.errors.unavailable}</p>}
+            {error && !confirmClear && <p className="mda-error" role="alert">{t.errors[error] || t.errors.unavailable}</p>}
             <div className="mda-composer">
                 {!!images.length && <div className="mda-images mda-staged">{images.map(item => <div key={item.id}>
                     <img src={item.url} alt={item.file.name}/>
@@ -309,7 +266,7 @@ export function Conversation({ path, t, draft }) {
                         draft.images = remaining; setImages(remaining);
                     }}>×</button>
                 </div>)}</div>}
-                <textarea rows={1} maxLength={16000} aria-label={t.composer} placeholder={t.composer} aria-description={t.composerKeys} title={t.composerKeys}
+                <textarea ref={composer} rows={1} maxLength={16000} aria-label={t.composer} placeholder={t.composer} aria-description={t.composerKeys} title={t.composerKeys}
                     enterKeyHint="send" value={message} disabled={busy}
                     onChange={event => changeMessage(event.target.value)} onPaste={event => {
                         if (event.clipboardData.files.length) { event.preventDefault(); addImages(event.clipboardData.files); }
@@ -326,6 +283,10 @@ export function Conversation({ path, t, draft }) {
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.8"/><path d="m4 18 5-5 3 2 4-5 4 4"/></svg>
                         {t.attach}
                     </button>
+                    <button type="button" className="mda-icon mda-clear-chat" aria-label={t.clearChat} title={t.clearChat}
+                        disabled={!turns.length || busy || loading || !!running} onClick={() => { setError(null); setConfirmClear(true); }}>
+                        <Icon name="delete" size={16}/>
+                    </button>
                     {running ? <button type="button" className="mda-composer-action" aria-label={t.cancel} title={t.cancel} onClick={stop}>
                         <Icon name="stop" size={16}/>
                     </button> : <button type="submit" className="mda-composer-action" aria-label={t.send} title={t.send}
@@ -336,5 +297,7 @@ export function Conversation({ path, t, draft }) {
             </div>
             <p className="mda-privacy">{t.privacy}</p>
         </form>
+        {confirmClear && <ClearChatDialog t={t} busy={busy} error={error} onClear={clearChat}
+            onCancel={() => { setConfirmClear(false); setError(null); }}/>}
     </>;
 }

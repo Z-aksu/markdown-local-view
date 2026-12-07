@@ -45,15 +45,24 @@ function createLivePreview(readRevision, watchDirectory = watch) {
                 file.reading = true;
                 file.nextCheck = Date.now() + MIN_CHECK_INTERVAL;
                 try {
-                    const revision = await readRevision(file.fullPath);
-                    if (revision === null) {
+                    const result = await readRevision(file.fullPath);
+                    if (result === null) {
                         for (const client of file.clients) finish(client);
                     } else {
                         file.retried = false;
-                        file.revision = revision;
-                        for (const client of file.clients) sendRevision(client, revision);
+                        const { revision, empty } = result;
+                        // An in-place save can temporarily leave a zero-byte file.
+                        if (empty && revision !== file.revision && revision !== file.emptyCandidate) {
+                            file.emptyCandidate = revision;
+                            file.checkAgain = true;
+                        } else {
+                            file.emptyCandidate = undefined;
+                            file.revision = revision;
+                            for (const client of file.clients) sendRevision(client, revision);
+                        }
                     }
                 } catch {
+                    file.emptyCandidate = undefined;
                     // A replace-on-save can briefly leave the path missing or locked.
                     if (!file.retried) { file.retried = true; file.checkAgain = true; }
                 } finally {

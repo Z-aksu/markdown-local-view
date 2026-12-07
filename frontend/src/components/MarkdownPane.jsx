@@ -1,22 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { Icon } from './Icon.jsx';
-import { readHash } from '../reader/session.mjs';
-import { loadMath } from '../reader/load-math.js';
+import { useResourcePathHint } from './ResourcePathHint.jsx';
+import { DOCUMENT_HASH_PREFIX, readHash } from '../../../src/viewer-routes.mjs';
+import { readDocumentPosition, restoreDocumentPosition } from '../reader/document-position.js';
+import { updateDocumentMarkup } from '../reader/document-markup.js';
 
 const MAX_DOM_ENTRIES = 4;
-export function createEntry(html, text) {
+const pathReference = 'span[data-resource-path][tabindex="0"]';
+export function createEntry(html, text, options) {
     const node = document.createElement('div');
     node.className = 'markdown-document';
-    // The backend's Markdown renderer escapes raw
-    // HTML, filters URL schemes, and owns the path rewriting contract.
-    node.innerHTML = html;
-    for (const image of node.querySelectorAll('img')) {
-        image.tabIndex = 0;
-        image.setAttribute('role', 'button');
-        image.setAttribute('aria-label', image.alt || text.imagePreview);
-        image.decoding = 'async';
-    }
-    return { node, ready: loadMath(node), html };
+    const entry = { node, blocks: [] };
+    updateDocumentMarkup(entry, html, text, options);
+    return entry;
 }
 
 export function goToAnchor(node, scroll, anchor) {
@@ -37,16 +33,23 @@ function readHeadings(node) {
     });
 }
 
-export function MarkdownPane({ documentState, reader, content, text, showImage, onOutlineChange }) {
+export function MarkdownPane({ documentState, reader, content, text, showImage, onOutlineChange, editBlank, editing, previewing, draft, previewPosition, copyPath }) {
     const slot = useRef(null);
     const cache = useRef(new Map());
     const presented = useRef(null);
     const anchorRef = useRef(null);
     const lastTab = useRef(null);
-    const html = useSyncExternalStore(reader.subscribeContent, reader.contentSnapshot);
+    const lastPreviewPosition = useRef(null);
+    const savedHtml = useSyncExternalStore(reader.subscribeContent, reader.contentSnapshot);
+    const html = draft?.html ?? savedHtml;
+    const assets = draft?.assets;
     const { active: tab, anchor, tabs } = documentState;
+    const previewRef = useRef(previewing);
+    previewRef.current = previewing;
     anchorRef.current = anchor;
     const ready = tab?.status === 'ready';
+    const blank = ready && !html?.trim();
+    const pathHint = useResourcePathHint(tab, html, previewing);
 
     useEffect(() => {
         const keep = new Set(tabs);
@@ -54,19 +57,23 @@ export function MarkdownPane({ documentState, reader, content, text, showImage, 
     }, [tabs]);
 
     useLayoutEffect(() => {
-        const scroll = content.current;
         const sameTab = lastTab.current === tab;
         lastTab.current = ready ? tab : null;
         if (!ready) { onOutlineChange(null); return; }
         const outlet = slot.current;
+        const scroll = content.current ?? outlet.closest('main');
         const stored = cache.current;
-        const previous = stored.get(tab);
-        const entry = previous && previous.html === html ? previous : createEntry(html, text);
-        entry.headings ??= readHeadings(entry.node);
+        const entry = stored.get(tab) ?? createEntry('', text);
+        const openingPosition = lastPreviewPosition.current !== previewPosition ? previewPosition : null;
+        lastPreviewPosition.current = previewPosition;
+        const position = openingPosition ?? (sameTab && entry.node.isConnected && (previewRef.current || entry.assets)
+            ? readDocumentPosition(scroll) : null);
+        updateDocumentMarkup(entry, html, text, { path: tab.path, assets });
+        const headings = readHeadings(entry.node);
         stored.delete(tab);
         stored.set(tab, entry);
         if (stored.size > MAX_DOM_ENTRIES) stored.delete(stored.keys().next().value);
-        outlet.append(entry.node);
+        if (entry.node.parentNode !== outlet) outlet.replaceChildren(entry.node);
         const pendingImages = new Set([...entry.node.querySelectorAll('img')].filter(image => !image.complete));
         const targetTop = tab.scrollTop;
         let alive = true;
@@ -75,6 +82,7 @@ export function MarkdownPane({ documentState, reader, content, text, showImage, 
         let mathPending = Boolean(entry.ready);
         // Keep an explicit jump aligned while the same entry is still laying out.
         let outlineTarget = null;
+        let editPosition = position;
         const save = () => {
             if (alive && (!applying || outlineTarget)) reader.saveScroll(tab, scroll.scrollTop);
         };
@@ -82,16 +90,18 @@ export function MarkdownPane({ documentState, reader, content, text, showImage, 
             if (!applying) return;
             applying = false;
             outlineTarget = null;
+            editPosition = null;
             save();
         };
         const apply = () => {
             if (!alive || !applying) return;
             if (outlineTarget) outlineTarget.scrollIntoView({ block: 'start' });
+            else if (editPosition) restoreDocumentPosition(scroll, entry.node, editPosition);
             else {
                 scroll.scrollTop = targetTop;
                 if (!sameTab) goToAnchor(entry.node, scroll, anchorRef.current);
             }
-            if (!pendingImages.size && !mathPending) { applying = false; outlineTarget = null; }
+            if (!pendingImages.size && !mathPending) { applying = false; outlineTarget = null; editPosition = null; }
             save();
         };
         const jump = heading => {
@@ -124,9 +134,10 @@ export function MarkdownPane({ documentState, reader, content, text, showImage, 
             goToAnchor(entry.node, scroll, value);
         } };
         apply();
-        onOutlineChange({ tab, headings: entry.headings, jump });
-        if (entry.ready) entry.ready.then(() => {
-            entry.ready = null;
+        onOutlineChange({ tab, headings, jump });
+        const math = entry.ready;
+        if (math) math.then(() => {
+            if (entry.ready === math) entry.ready = null;
             mathPending = false;
             if (alive) schedule();
         });
@@ -141,34 +152,59 @@ export function MarkdownPane({ documentState, reader, content, text, showImage, 
             scroll.removeEventListener('touchmove', cancelRestore);
             scroll.removeEventListener('keydown', key);
             scroll.removeEventListener('pointerdown', pointer);
-            entry.node.remove();
         };
-    }, [tab, ready, html, content, reader, text, onOutlineChange]);
+    }, [tab, ready, html, assets, content, reader, text, onOutlineChange, previewPosition]);
 
     useLayoutEffect(() => { presented.current?.applyAnchor(anchor); }, [anchor]);
+
+    const canCopyPath = Boolean(copyPath);
+    useLayoutEffect(() => {
+        for (const reference of slot.current?.querySelectorAll(pathReference) ?? []) {
+            if (canCopyPath) reference.setAttribute('role', 'button');
+            else reference.removeAttribute('role');
+        }
+    }, [tab, ready, html, assets, canCopyPath]);
 
     function onClick(event) {
         const node = event.target;
         if (!(node instanceof Element) || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        const reference = copyPath && node.closest(pathReference);
+        if (reference) {
+            event.preventDefault();
+            void copyPath(reference.dataset.resourcePath);
+            return;
+        }
         const link = node.closest('a');
         const href = link?.getAttribute('href');
-        if (href?.startsWith('#file/')) {
+        if (href?.startsWith(`/${DOCUMENT_HASH_PREFIX}`)) {
             event.preventDefault();
-            const next = readHash(href);
+            const next = readHash(href.slice(1));
             if (next.path === tab?.path && next.anchor === anchor) presented.current?.applyAnchor(anchor);
             else reader.navigate(next.path, next.anchor);
         } else if (!link && node instanceof HTMLImageElement) showImage(node);
     }
     function onKeyDown(event) {
-        if (event.target instanceof HTMLImageElement && (event.key === 'Enter' || event.key === ' ')) {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        if (copyPath && event.target.matches(pathReference)) {
+            event.preventDefault();
+            if (!event.repeat) void copyPath(event.target.dataset.resourcePath);
+        } else if (event.target instanceof HTMLImageElement && !event.target.closest('a')) {
             event.preventDefault();
             showImage(event.target);
         }
     }
-    return <article id="markdown-content" className="markdown-body" aria-live="polite" onClick={onClick} onKeyDown={onKeyDown}>
+    return <article id="markdown-content" className="markdown-body" aria-live={previewing ? 'off' : 'polite'} onClick={onClick} onKeyDown={onKeyDown}>
         {!tab ? <div className="empty-state"><span className="empty-state-icon"><Icon name="book" size={34}/></span><h1>{text.selectFileTitle}</h1><p>{text.selectFileDescription}</p></div>
             : tab.status === 'error' ? <div className="loading-state error-state"><p>{text.loadContentError}</p><button type="button" className="retry-button" onClick={() => reader.retry(tab)}>{text.retry}</button></div>
-            : ready ? <div ref={slot} className="markdown-slot"/> : <div className="loading-state"><span className="loading-spinner" aria-hidden="true"/>{text.loading}</div>}
+            : ready ? <>
+                {blank && <div className="blank-document">
+                    <h1>{editBlank ? text.startBlankDocument : text.blankDocument}</h1>
+                    {editBlank && <button type="button" className="icon-button blank-document-edit" aria-disabled={editing}
+                        onClick={() => { if (!editing) editBlank(tab.path); }}><Icon name="rename" size={16}/>{text.editDocument}</button>}
+                </div>}
+                <div ref={slot} className="markdown-slot" {...pathHint.handlers}/>
+            </> : <div className="loading-state"><span className="loading-spinner" aria-hidden="true"/>{text.loading}</div>}
+        {pathHint.tooltip}
     </article>;
 }
 

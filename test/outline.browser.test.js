@@ -88,16 +88,17 @@ test('document outline follows the rendered Markdown and its reading layout', { 
         await trigger.click();
         await outline.getByRole('button', { name: '同名 代码', exact: true }).nth(1).click();
         assert.equal(await section.evaluate(node => node === document.activeElement), true);
-        assert.ok(Math.abs(await position() - 70) < 2, 'initial jump should clear the sticky toolbar');
+        assert.ok(Math.abs(await position() - 32) < 2, 'initial jump leaves a gap below the toolbar');
         assert.equal(await outline.count(), 0);
         releaseImage();
         await page.waitForFunction(() => {
             const image = document.querySelector('.markdown-document img');
             const heading = document.getElementById('同名-代码-1');
-            return image?.complete && Math.abs(heading.getBoundingClientRect().top - 70) < 2;
+            const top = heading.closest('.content').getBoundingClientRect().top;
+            return image?.complete && Math.abs(heading.getBoundingClientRect().top - top - 32) < 2;
         });
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-        assert.ok(Math.abs(await position() - 70) < 2, 'the saved position must not overwrite the jump');
+        assert.ok(Math.abs(await position() - 32) < 2, 'the saved position must not overwrite the jump');
         assert.deepEqual(await page.evaluate(() => [location.href, history.length]), before);
     });
 
@@ -114,13 +115,13 @@ test('document outline follows the rendered Markdown and its reading layout', { 
 
     await t.test('follows sidebar collapse, live updates, and active tabs', async () => {
         assert.ok((await trigger.boundingBox()).x > 150);
-        await page.locator('#sidebar-toggle').click();
+        await page.locator('#file-sidebar-toggle').click();
         await page.waitForFunction(() => document.querySelector('.outline-edge')?.getBoundingClientRect().left < 1);
         await trigger.click();
         await fs.writeFile(guide, '# 更新后的指南\n\n## 更新后的章节');
         await outline.getByRole('button', { name: '更新后的章节', exact: true }).waitFor();
         assert.equal(await outline.getByRole('button', { name: '同名 代码', exact: true }).count(), 0);
-        await page.locator('#content-sidebar-toggle').click();
+        await page.locator('#file-sidebar-toggle').click();
         await page.getByRole('link', { name: 'other.md', exact: true }).click();
         assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
         await trigger.click();

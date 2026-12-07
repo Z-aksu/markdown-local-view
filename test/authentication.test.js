@@ -35,7 +35,7 @@ test('authentication gates library data, keeps the remembered device separate, a
         '/api/capabilities', '/api/trash', '/api/share-link?path=public.md', '/assets/image.svg'];
     for (const route of paths) assert.equal((await get(route)).status, 401, route);
     assert.equal((await get('/api/manage/delete', { method: 'POST' })).status, 401);
-    for (const route of ['/', '/index.html', '/share', '/api/viewer-config', '/api/auth/status']) {
+    for (const route of ['/', '/index.html', '/edit/public.md', '/share', '/api/viewer-config', '/api/auth/status']) {
         const response = await get(route);
         assert.equal(response.status, 200);
         const body = await response.text();

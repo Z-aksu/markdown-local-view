@@ -7,7 +7,10 @@ const { DEFAULT_CONFIG, isConfigPath } = require('./workspace-config');
 const { actionMessage } = require('./viewer-locale');
 const { isMarkdownFile } = require('./markdown-file');
 const { relativeTo } = require('./assistant/files');
+const { AssistantError, readEditableDocument, saveEditableDocument } = require('./document-editor');
+const { MAX_EDITOR_DOCUMENT } = require('./editor-contract.mjs');
 const { detachAndMove, purgeTrash, withStoredAssistant } = require('./assistant/lifecycle');
+const { markdownDocuments, readResourceInventory, removeUnusedOriginals, restoreDocumentResources, stageDocumentResources } = require('./trash-resources');
 
 const isManagedMarkdown = name => /\.md$/i.test(name);
 
@@ -53,14 +56,14 @@ function itemName(name, type) {
     return name;
 }
 
-function itemPathParts(relative) {
+function itemPathParts(relative, validateName = validName) {
     const parts = typeof relative === 'string' ? relative.split('/') : [];
-    return parts.length && parts.every(validName) ? parts : null;
+    return parts.length && parts.every(validateName) ? parts : null;
 }
 
-async function existingItem(root, relative, allowRoot = false) {
+async function existingItem(root, relative, { allowRoot = false, validateName } = {}) {
     if (relative === '' && allowRoot) return { full: root, relative };
-    const parts = itemPathParts(relative);
+    const parts = itemPathParts(relative, validateName);
     if (!parts) throw new ActionError(400, 'invalidPath');
     let full = root;
     let stat;
@@ -93,6 +96,7 @@ async function checkRenameTarget(source, target) {
 function fsError(error) {
     if (error instanceof ActionError) return error;
     switch (error.code) {
+        case 'RESTORE_RESOURCE_CONFLICT': return new ActionError(409, 'restoreResourceConflict');
         case 'EEXIST': case 'ENOTEMPTY': return new ActionError(409, 'nameConflict');
         case 'ENOENT': case 'ENOTDIR': return new ActionError(404, 'unavailableItem');
         case 'EACCES': case 'EPERM': case 'EBUSY': case 'EROFS': return new ActionError(403, 'lockedItem');
@@ -152,11 +156,13 @@ async function readTrashEntry(trash, id) {
 
 async function removeTrashWrapper(directory, metadata) {
     // Once its payload is gone, an incomplete wrapper is harmless and is ignored by the bin.
+    await fs.rm(path.join(directory, 'resources'), { recursive: true, force: true }).catch(() => {});
+    await fs.unlink(path.join(directory, 'resources.json')).catch(() => {});
     await fs.unlink(metadata).catch(() => {});
     await fs.rmdir(directory).catch(() => {});
 }
 
-function installManagement(app, rootPath, config, options, auth, preview) {
+function installManagement(app, rootPath, config, options, auth, preview, referencedAssets, renderMarkdown) {
     const json = express.json({ limit: '8kb' });
     const sendError = (res, status, key) => res.status(status).json({ error: actionMessage(config.language, key) });
     let pending = Promise.resolve();
@@ -175,13 +181,25 @@ function installManagement(app, rootPath, config, options, auth, preview) {
     const libraryName = path.basename(rootPath) || null;
     app.get('/api/capabilities', (req, res) => {
         const editable = canManage(req, auth);
-        res.set('Cache-Control', 'no-store').json({ create: editable, rename: editable, move: editable, delete: editable, edit: editable, libraryName, editorLabel });
+        res.set('Cache-Control', 'no-store').json({ create: editable, rename: editable, move: editable, delete: editable, edit: editable, copyPath: editable, libraryName, editorLabel });
     });
     const ignoredFolders = new Set((config.ignoreFolders ?? DEFAULT_CONFIG.ignoreFolders).map(name => name.toLowerCase()));
     function relocate(root, item, move) {
         return options.assistant
             ? options.assistant.relocate(item, move)
             : withStoredAssistant(root, store => detachAndMove(store, item, move));
+    }
+
+    async function* unbundledTrashDocuments(root, except) {
+        const trash = await trashDirectory(root);
+        if (!trash) return;
+        for (const id of await fs.readdir(trash)) {
+            if (id === except) continue;
+            const entry = await readTrashEntry(trash, id);
+            if (!entry || entry.destroying) continue;
+            if (entry.record.type === 'directory') yield* markdownDocuments(entry.payload, entry.record.path + '/');
+            else if (!await readResourceInventory(entry.directory)) yield { full: entry.payload, relative: entry.record.path };
+        }
     }
 
     app.get('/api/trash', async (req, res) => {
@@ -208,6 +226,66 @@ function installManagement(app, rootPath, config, options, auth, preview) {
         }
     });
 
+    function serialize(handler) {
+        const operation = pending.then(async () => handler(await fs.realpath(rootPath)));
+        pending = operation.catch(() => {});
+        return operation;
+    }
+
+    const editorJson = express.json({ limit: '52mb', inflate: false });
+    function sendEditorError(res, error) {
+        if (error instanceof AssistantError) return res.status(error.status).json({ error: error.code });
+        const { status, messageKey } = fsError(error);
+        return res.status(status).json({ error: messageKey });
+    }
+    app.get('/api/editor/document', async (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        const site = req.get('sec-fetch-site');
+        if (!canManage(req, auth) || (site && site !== 'same-origin')) return res.status(403).json({ error: 'forbidden' });
+        try {
+            await pending;
+            return res.json(await readEditableDocument(await fs.realpath(rootPath), req.query.path));
+        } catch (error) { return sendEditorError(res, error); }
+    });
+    const previewJson = express.json({ limit: 6 * MAX_EDITOR_DOCUMENT + 8192, inflate: false });
+    app.post('/api/editor/preview', (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        if (!isLocalAction(req, auth)) return res.status(403).json({ error: 'forbidden' });
+        if (!req.is('application/json')) return res.status(415).json({ error: 'invalidRequest' });
+        return previewJson(req, res, error => {
+            if (error) return res.status(error.status === 413 ? 413 : 400).json({ error: 'invalidRequest' });
+            const { path: relative, markdown } = req.body ?? {};
+            if (typeof relative !== 'string' || relative.length > 4096 || !isMarkdownFile(relative) ||
+                /[\\:\x00-\x1f]/.test(relative) || relative.split('/').some(part => !part || part === '.' || part === '..') ||
+                isConfigPath(relative) || typeof markdown !== 'string') return res.status(400).json({ error: 'invalidRequest' });
+            if (Buffer.byteLength(markdown) > MAX_EDITOR_DOCUMENT) return res.status(413).json({ error: 'documentTooLarge' });
+            try { return res.json({ html: renderMarkdown(markdown, relative) }); }
+            catch (cause) { return sendEditorError(res, cause); }
+        });
+    });
+    app.put('/api/editor/document', (req, res, next) => {
+        res.set('Cache-Control', 'no-store');
+        if (!isLocalAction(req, auth)) return res.status(403).json({ error: 'forbidden' });
+        if (!req.is('application/json')) return res.status(415).json({ error: 'invalidRequest' });
+        return editorJson(req, res, error => {
+            if (error) return res.status(error.status === 413 ? 413 : 400).json({ error: error.status === 413 ? 'resourcesTooLarge' : 'invalidRequest' });
+            return next();
+        });
+    }, async (req, res) => {
+        try {
+            const result = await serialize(root => {
+                const write = () => saveEditableDocument(root, req.body || {}, {
+                    referencedAssets, recoverableDocuments: () => unbundledTrashDocuments(root)
+                });
+                return options.assistant?.coordinateDocumentWrite ? options.assistant.coordinateDocumentWrite(write) : write();
+            });
+            const { source, ...outcome } = result;
+            // The write already committed. A failed preview can be retried by the reader.
+            try { outcome.html = renderMarkdown(source, req.body.path); } catch {}
+            return res.json(outcome);
+        } catch (error) { return sendEditorError(res, error); }
+    });
+
     function onAction(action, handler) {
         app.post(`/api/manage/${action}`, (req, res, next) => {
             res.set('Cache-Control', 'no-store');
@@ -221,8 +299,7 @@ function installManagement(app, rootPath, config, options, auth, preview) {
             });
         }, async (req, res) => {
             // Serialize viewer operations so concurrent requests cannot overwrite each other.
-            const operation = pending.then(async () => handler(await fs.realpath(rootPath), req.body || {}));
-            pending = operation.catch(() => {});
+            const operation = serialize(root => handler(root, req.body || {}));
             try {
                 const result = await operation;
                 return res.status(action === 'create' ? 201 : 200).json(result);
@@ -236,10 +313,19 @@ function installManagement(app, rootPath, config, options, auth, preview) {
         });
     }
 
+    onAction('document-path', async (root, { path: documentPath }) => {
+        // Existing files can have names the viewer would refuse to create.
+        const validateName = name => name.length > 0 && !name.startsWith('.') && !name.includes('\0') &&
+            (process.platform !== 'win32' || !/[<>:"\\|?*]|[. ]$/.test(name));
+        const item = await existingItem(root, documentPath, { validateName });
+        if (!item.stat.isFile() || !isMarkdownFile(item.full)) throw new ActionError(400, 'chooseMarkdownFile');
+        return { absolutePath: item.full, workspaceRoot: root };
+    });
+
     onAction('create', async (root, { directory, type, name }) => {
         if (!['directory', 'file'].includes(type)) throw new ActionError(400, 'cannotCreateType');
         const basename = itemName(name, type);
-        const parent = await existingItem(root, directory, true);
+        const parent = await existingItem(root, directory, { allowRoot: true });
         if (parent.stat && !parent.stat.isDirectory()) throw new ActionError(400, 'chooseFolder');
         const full = path.join(parent.full, basename);
         if (type === 'directory') await fs.mkdir(full);
@@ -268,7 +354,7 @@ function installManagement(app, rootPath, config, options, auth, preview) {
         const item = await existingItem(root, previousPath);
         const type = item.stat.isDirectory() ? 'directory' : 'file';
         if (type === 'file' && !(item.stat.isFile() && isMarkdownFile(item.full))) throw new ActionError(400, 'cannotMoveType');
-        const parent = await existingItem(root, directory, true).catch(error => {
+        const parent = await existingItem(root, directory, { allowRoot: true }).catch(error => {
             if (['ENOENT', 'ENOTDIR'].includes(error.code)) throw new ActionError(404, 'createDirectoryUnavailable');
             throw error;
         });
@@ -318,16 +404,28 @@ function installManagement(app, rootPath, config, options, auth, preview) {
         const relative = relativeTo(root, item.full);
         const record = { id, path: relative, type, deletedAt: new Date().toISOString() };
         await fs.mkdir(directory, { mode: 0o700 });
+        let resourcesPending = false;
+        let moved = false;
         try {
             // Write recovery metadata before moving the data. Rename never falls back to deleting the source.
             await fs.writeFile(metadata, JSON.stringify(record), { flag: 'wx', mode: 0o600 });
-            await relocate(root, { ...item, relative }, () => fs.rename(item.full, path.join(directory, 'item')));
+            await relocate(root, { ...item, relative }, async () => {
+                const resources = type === 'file' ? await stageDocumentResources(root, { ...item, relative }, directory, referencedAssets) : [];
+                await fs.rename(item.full, path.join(directory, 'item'));
+                moved = true;
+                try {
+                    await removeUnusedOriginals(root, relative, resources, referencedAssets, () => unbundledTrashDocuments(root, id));
+                } catch {
+                    // The document and its resource copies are already recoverable. Retry the original cleanup on purge.
+                    resourcesPending = true;
+                }
+            });
         } catch (error) {
-            await removeTrashWrapper(directory, metadata);
+            if (!moved) await removeTrashWrapper(directory, metadata);
             if (error.code === 'EXDEV') throw new ActionError(409, 'trashCrossDevice');
             throw error;
         }
-        return record;
+        return resourcesPending ? { ...record, resourcesPending } : record;
     });
 
     async function findTrashEntry(root, id) {
@@ -337,12 +435,13 @@ function installManagement(app, rootPath, config, options, auth, preview) {
     }
 
     onAction('restore', async (root, { id }) => {
-        const { directory, metadata, payload, record, destroying } = await findTrashEntry(root, id);
+        const entry = await findTrashEntry(root, id);
+        const { directory, metadata, payload, record, destroying } = entry;
         if (destroying) throw new ActionError(409, 'missingTrashItem');
         const parts = record.path.split('/');
         const name = parts.pop();
         let parent;
-        try { parent = await existingItem(root, parts.join('/'), true); }
+        try { parent = await existingItem(root, parts.join('/'), { allowRoot: true }); }
         catch (error) {
             if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
         }
@@ -350,11 +449,20 @@ function installManagement(app, rootPath, config, options, auth, preview) {
             throw new ActionError(409, 'missingParent');
         }
         const target = path.join(parent.full, name);
-        try {
-            await fs.lstat(target);
-            throw new ActionError(409, 'restoreConflict');
-        } catch (error) { if (error.code !== 'ENOENT') throw error; }
-        await fs.rename(payload, target);
+        async function checkVacant() {
+            try {
+                await fs.lstat(target);
+                throw new ActionError(409, 'restoreConflict');
+            } catch (error) { if (error.code !== 'ENOENT') throw error; }
+        }
+        const restore = async () => {
+            await checkVacant();
+            await fs.rename(payload, target);
+        };
+        if (record.type === 'file') {
+            await checkVacant();
+            await restoreDocumentResources(root, entry, restore);
+        } else await restore();
         await removeTrashWrapper(directory, metadata);
         return record;
     });
@@ -364,6 +472,13 @@ function installManagement(app, rootPath, config, options, auth, preview) {
         const { directory, metadata, payload, marker, destroying, record } = entry;
         async function erase() {
             if (!destroying) await fs.writeFile(marker, '', { flag: 'wx', mode: 0o600 });
+            if (record.type === 'file') {
+                const resources = await readResourceInventory(directory);
+                if (resources?.length) {
+                    await removeUnusedOriginals(root, record.path, resources, referencedAssets, () => unbundledTrashDocuments(root, id));
+                }
+                await fs.rm(path.join(directory, 'resources'), { recursive: true, force: true });
+            }
             if (record.type === 'directory') await fs.rm(payload, { recursive: true, force: destroying });
             else await fs.unlink(payload).catch(error => { if (!destroying || error.code !== 'ENOENT') throw error; });
         }
@@ -379,7 +494,10 @@ function installManagement(app, rootPath, config, options, auth, preview) {
         if (!(item.stat.isFile() && isManagedMarkdown(item.full))) throw new ActionError(400, 'cannotEditType');
         const executable = await getEditor();
         try { await (options.launchEditor || launchEditor)(executable, item.full); }
-        catch (_) { throw new ActionError(503, 'editorLaunchFailed'); }
+        catch (_) {
+            editor = null;
+            throw new ActionError(503, 'editorLaunchFailed');
+        }
         return { path: item.relative };
     });
 }

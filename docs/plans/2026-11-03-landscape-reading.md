@@ -10,7 +10,7 @@
 
 - Pin a rotation button after the tab overflow control. Use the current blue accent for its active state and retain a 44px minimum touch target.
 - Clicking enters a wide reading layout; the same button exits. Keep the current document, tabs, and reading position. Restore the previous drawer state on exit.
-- Match `D:/pdf-local-preview`: request fullscreen directly from the click, then try native landscape locking. Keep usable fullscreen when locking fails. Release only locks/fullscreen created by this mode.
+- Match the PDF Open reader: request fullscreen directly from the click, then try native landscape locking. Keep usable fullscreen when locking fails. Release only locks/fullscreen created by this mode.
 - On missing or rejected APIs, retain a usable reading mode and show a dismissible, accessible hint to rotate the phone manually. Do not claim the native rotation succeeded.
 - Keep drawer navigation on touch devices in landscape even above the existing 768px width breakpoint. Account for display cutouts and dynamic viewport height.
 - Hide the search label and input in landscape reading so the directory has more vertical room. Suspend any existing filter while hidden, retaining the query and folder expansion; restore search and filtering on exit.

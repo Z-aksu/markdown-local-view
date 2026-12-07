@@ -188,6 +188,36 @@ test('assistant gates private resources, keeps document sessions isolated, and a
     assert.equal((await reopened.history('notes/renamed.md', sessionId)).turns[0].applied, true);
 });
 
+test('document chat resumes its latest session and clearing it stays blank after restart', async t => {
+    const input = [];
+    const fixtureApp = await fixture(t, async ({ prompt, history }) => {
+        input.push({ prompt, history });
+        return { reply: prompt, markdown: null, threadId: randomUUID() };
+    });
+    const name = 'notes/README.md';
+    let app = await fixtureApp.start();
+    const submit = async (path, prompt) => {
+        const turn = await result(await app.post('/api/assistant/turns', { path, documentChat: true, prompt }));
+        await finished(app, path, turn.sessionId);
+        return turn.sessionId;
+    };
+    const old = await result(await app.post('/api/assistant/turns', { path: name, prompt: 'Older chat' }));
+    await finished(app, name, old.sessionId);
+    const current = await result(await app.post('/api/assistant/turns', { path: name, prompt: 'Latest chat' }));
+    await finished(app, name, current.sessionId);
+    assert.equal(await submit(name, 'Follow-up'), current.sessionId);
+    const other = await submit('README.md', 'Other document');
+    assert.equal((await app.post('/api/assistant/history/clear', { path: name, sessionId: old.sessionId })).status, 404);
+    await result(await app.post('/api/assistant/history/clear', { path: name, sessionId: current.sessionId }));
+    assert.equal((await app.history(name, old.sessionId)).turns.length, 1);
+    await app.close();
+    app = await fixtureApp.start();
+    assert.deepEqual(await app.history(name), { sessionId: current.sessionId, title: '', before: null, turns: [] });
+    assert.equal((await app.history('README.md', other)).turns[0].prompt, 'Other document');
+    assert.equal(await submit(name, 'Fresh context'), current.sessionId);
+    assert.deepEqual(input.at(-1).history, []);
+});
+
 test('resumes the correct thread and recovers missing Codex state without losing SQLite history', async t => {
     const thread = randomUUID();
     const replacement = randomUUID();
@@ -308,7 +338,10 @@ test('destroying a trashed document purges only its own sessions, attachments an
     const secondSession = await submit(name, 'Another conversation on original');
     const other = await submit('README.md', 'Keep this document');
     let old = await result(await app.post('/api/manage/delete', { path: name, type: 'file' }));
+    const publishedFile = path.join(f.root, 'notes', 'images', published[0]);
+    await assert.rejects(fs.stat(publishedFile), { code: 'ENOENT' });
     await result(await app.post('/api/manage/restore', { id: old.id }));
+    assert.deepEqual(await fs.readFile(publishedFile), Buffer.from(png, 'base64'));
     assert.equal((await app.history(name, original.sessionId)).turns[0].reply, 'Saved Original fixture history');
     assert.equal((await app.history(name, secondSession.sessionId)).turns.length, 1);
     old = await result(await app.post('/api/manage/delete', { path: name, type: 'file' }));
@@ -327,7 +360,7 @@ test('destroying a trashed document purges only its own sessions, attachments an
         await assert.rejects(fs.stat(workspace.run), { code: 'ENOENT' });
     }
     assert.equal(await fs.readFile(path.join(runs.get('Replacement at the same path').run, 'scratch.txt'), 'utf8'), 'Replacement at the same path');
-    assert.deepEqual(await fs.readdir(path.join(f.root, 'notes', 'images')), published);
+    assert.deepEqual(await fs.readdir(path.join(f.root, 'notes', 'images')), []);
     const persisted = await fs.readFile(path.join(f.root, '.md', 'data', 'assistant.sqlite'));
     assert.ok(!persisted.includes('Original fixture history'));
     assert.ok(!persisted.includes('Another conversation on original'));

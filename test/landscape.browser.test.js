@@ -163,7 +163,7 @@ test('mobile landscape reading in a real browser', async t => {
 
     await t.test('manual landscape rotation keeps drawer navigation and the exit control on wide phones', async subtest => {
         const page = await makePage(subtest);
-        await page.locator('#mobile-menu-toggle').click();
+        await page.locator('#file-sidebar-toggle').click();
         await page.locator('#search-input').fill('guide');
         await settle(page);
         assert.equal(await page.locator('#file-tree .tree-item:visible').count(), 1);
@@ -171,16 +171,15 @@ test('mobile landscape reading in a real browser', async t => {
         await clickMode(page, true);
         await page.setViewportSize({ width: 844, height: 390 });
         await page.locator('#landscape-hint').waitFor({ state: 'hidden' });
-        assert.equal(await page.locator('#mobile-menu-toggle').isVisible(), true);
-        assert.equal(await page.locator('#content-sidebar-toggle').isVisible(), false);
+        assert.equal(await page.locator('#file-sidebar-toggle').isVisible(), true);
         assert.equal(await page.locator('#landscape-toggle').isVisible(), true);
         assert.equal(await page.locator('#landscape-toggle .landscape-toggle-label').textContent(), 'Exit');
         assert.equal(await page.locator('#drag-resizer').isVisible(), false);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
         assert.ok((await page.locator('#markdown-content').boundingBox()).width > 800);
         await screenshot(page, 'landscape-reading.png');
-        await page.locator('#mobile-menu-toggle').click();
-        assert.equal(await page.locator('#sidebar').evaluate(sidebar => getComputedStyle(sidebar).position), 'fixed');
+        await page.locator('#file-sidebar-toggle').click();
+        assert.equal(await page.locator('#sidebar').evaluate(sidebar => getComputedStyle(sidebar).position), 'absolute');
         assert.equal(await page.locator('#search-input').isVisible(), false);
         assert.equal(await page.locator('.search-label').isVisible(), false);
         assert.equal(await page.locator('#sidebar .title').isVisible(), true);
@@ -188,15 +187,15 @@ test('mobile landscape reading in a real browser', async t => {
         await screenshot(page, 'landscape-menu.png');
         await page.locator('#sidebar-toggle').click();
         await clickMode(page, false);
-        await page.locator('#mobile-menu-toggle').click();
+        await page.locator('#file-sidebar-toggle').click();
         assert.equal(await page.locator('#search-input').isVisible(), true);
         assert.equal(await page.locator('.search-label').isVisible(), true);
         assert.equal(await page.locator('#search-input').inputValue(), 'guide');
         assert.equal(await page.locator('#file-tree .tree-item:visible').count(), 1, 'leaving restores the visible search and its results');
         // Loading directly in landscape must use the same drawer default before JS initializes.
         const fresh = await makePage(subtest, { width: 932, height: 430 });
-        assert.equal(await fresh.locator('#mobile-menu-toggle').isVisible(), true);
-        assert.equal(await fresh.locator('#mobile-menu-toggle').getAttribute('aria-expanded'), 'false');
+        assert.equal(await fresh.locator('#file-sidebar-toggle').isVisible(), true);
+        assert.equal(await fresh.locator('#file-sidebar-toggle').getAttribute('aria-expanded'), 'false');
     });
 
     await t.test('entry requests fullscreen directly before locking orientation, matching the PDF reader', async subtest => {

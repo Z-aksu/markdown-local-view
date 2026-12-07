@@ -1,13 +1,13 @@
 {
-  "name": "markdown-view",
+  "name": "@aksu/md-open",
   "version": "1.0.0",
   "description": "A CLI tool to view Markdown files in a directory tree structure",
   "main": "src/server.js",
   "bin": {
-    "md-view": "./bin/doc-server.js"
+    "md-open": "./bin/md-open.js"
   },
   "scripts": {
-    "start": "node bin/doc-server.js",
+    "start": "node bin/md-open.js",
     "test": "node --test --test-concurrency=1",
     "benchmark": "node scripts/benchmark.js",
     "dev": "vite",
@@ -44,18 +44,29 @@
     "sql.js": "1.17.0"
   },
   "devDependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
     "@dnd-kit/abstract": "^0.5.3",
     "@dnd-kit/dom": "^0.5.3",
     "@dnd-kit/react": "^0.5.3",
+    "@lezer/markdown": "^1.8.3",
     "@vitejs/plugin-react": "^6.3.0",
     "antd": "^6.7.2",
     "katex": "^0.18.10",
     "playwright": "1.64.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-router": "^7.18.7",
     "vite": "^8.3.8"
   },
   "engines": {
     "node": ">=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   }
 }

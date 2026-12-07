@@ -50,7 +50,9 @@ test('Codex SDK sends multiple images, resumes threads and isolates deletable lo
     t.after(async () => {
         await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
         const resolved = await fs.realpath(root);
-        if (resolved === root && path.dirname(resolved) === temp && path.basename(resolved).startsWith('md-ai-sdk-')) await fs.rm(resolved, { recursive: true, force: true });
+        if (resolved === root && path.dirname(resolved) === temp && path.basename(resolved).startsWith('md-ai-sdk-')) {
+            await fs.rm(resolved, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+        }
     });
     const { Codex } = await import('@openai/codex-sdk');
     const config = { apiKey: 'local-fixture-only', model: 'gpt-6.2-astra', baseUrl: `http://127.0.0.1:${server.address().port}/v1` };

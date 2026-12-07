@@ -7,10 +7,11 @@ function browserWith(saved, hash = '') {
     const historyWrites = [];
     const writeHistory = method => (_state, _title, value) => {
         historyWrites.push({ method, value });
-        browser.location.hash = value;
+        const { pathname, search, hash } = new URL(value, `http://localhost${browser.location.pathname}${browser.location.search}`);
+        Object.assign(browser.location, { pathname, search, hash });
     };
     return Object.assign(browser, {
-        location: { hash },
+        location: { pathname: '/', search: '', hash },
         history: { pushState: writeHistory('push'), replaceState: writeHistory('replace') },
         historyWrites, setTimeout, clearTimeout,
         localStorage: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) }
@@ -79,6 +80,30 @@ test('legacy and reserved-character hash entries load without writing duplicate 
     assert.equal(reader.snapshot().path, 'guide.md');
     assert.equal(reader.snapshot().anchor, null);
     assert.equal(browser.historyWrites.length, 1);
+});
+
+test('an open legacy editor migrates to an edit URL and keeps encoded paths and anchors', async t => {
+    const { createReader } = await import('../frontend/src/reader/session.mjs');
+    const { documentHash, editHref, readDocumentLocation } = await import('../src/viewer-routes.mjs');
+    const path = 'notes/数学 #?%.md';
+    const anchor = '第二节 #?';
+    const browser = browserWith(null, documentHash(path, anchor));
+    const legacyKey = 'markdown-view.editing-document.v1';
+    const pageState = new Map([[legacyKey, path]]);
+    browser.sessionStorage = { getItem: key => pageState.get(key), setItem: (key, value) => pageState.set(key, value) };
+    const reader = createReader(browser, async () => response('<p>Guide</p>'));
+    t.after(() => reader.dispose());
+    const editUrl = editHref(path, anchor);
+    assert.deepEqual(browser.historyWrites, [{ method: 'replace', value: editUrl }]);
+    assert.equal(pageState.get(legacyKey), '');
+    assert.deepEqual(readDocumentLocation(browser.location), { path, anchor, editing: true });
+    assert.equal(reader.snapshot().editing, true);
+    reader.navigate(path, 'next');
+    assert.equal(browser.location.pathname + browser.location.hash, editHref(path, 'next'));
+    reader.setEditing(false);
+    assert.equal(browser.location.hash, documentHash(path, 'next'));
+    assert.equal(browser.location.pathname, '/');
+    assert.equal(browser.historyWrites.at(-1).method, 'replace');
 });
 
 test('an aborted request that still resolves cannot replace the reopened tab', async t => {

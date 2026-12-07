@@ -10,6 +10,8 @@ const { loadSigningKey, loadWorkspaceConfig } = require('../src/workspace-config
 
 const title = (page, name) => page.getByRole('heading', { name, exact: true });
 const button = (page, name) => page.getByRole('button', { name, exact: true });
+const libraryScripts = page => page.evaluate(() => performance.getEntriesByType('resource')
+    .filter(({ name }) => /\/_viewer\/App-[^/]+\.js$/.test(name)).length);
 
 async function startLibrary(t, root) {
     const config = await loadWorkspaceConfig(root, console.warn, { requireLogin: true });
@@ -46,6 +48,7 @@ test('browser sign-in on mobile; remembered login and single-article sharing wit
     await page.goto(`${url}/#file/${encodeURIComponent(file)}`);
     await title(page, '登录文档库').waitFor();
     assert.equal(await page.locator('#sidebar').count(), 0);
+    assert.equal(await libraryScripts(page), 0);
     assert.ok(await page.locator('.login-card').evaluate(card => card.getBoundingClientRect().right <= innerWidth));
     const username = page.getByRole('textbox', { name: '账号' });
     const password = page.locator('input[name="password"]');
@@ -58,10 +61,14 @@ test('browser sign-in on mobile; remembered login and single-article sharing wit
     await remember.check();
     await button(page, '登录').click();
     await title(page, '本次分享').waitFor();
+    assert.equal(await libraryScripts(page), 1);
     assert.ok(await page.evaluate(password => !Object.values(localStorage).some(value => value.includes(password)), config.password));
     assert.doesNotMatch(await page.evaluate(() => document.cookie), /mdv_(?:session|remember)/);
 
-    const [newTab] = await Promise.all([page.waitForEvent('popup'), page.locator('.share-document').click()]);
+    await button(page, '打开文档菜单').tap();
+    await button(page, `操作：${file}`).tap();
+    const share = page.getByRole('menuitem', { name: '分享文档', exact: true });
+    const [newTab] = await Promise.all([context.waitForEvent('page'), share.tap()]);
     await title(newTab, '本次分享').waitFor();
     const shareUrl = new URL(newTab.url());
     assert.equal(shareUrl.pathname, '/share');
@@ -76,6 +83,7 @@ test('browser sign-in on mobile; remembered login and single-article sharing wit
     await title(read, '本次分享').waitFor();
     await read.waitForFunction(() => document.querySelector('.markdown-document img')?.naturalWidth > 0);
     assert.equal(await read.locator('#sidebar, .content-toolbar, .login-screen').count(), 0);
+    assert.equal(await libraryScripts(read), 0);
     assert.equal(await read.getByRole('link', { name: '另一份文档' }).count(), 0);
     assert.equal((await guest.request.get(`${url}/api/content?path=${encodeURIComponent(other)}`)).status(), 401);
     assert.equal((await guest.request.get(`${url}/api/tree`)).status(), 401);
@@ -89,7 +97,8 @@ test('browser sign-in on mobile; remembered login and single-article sharing wit
     await read.waitForFunction(top => Math.abs(document.querySelector('.shared-reader .content')?.scrollTop - top) <= 2, position);
 
     const signOut = async () => {
-        await button(page, '打开文档菜单').tap();
+        const files = page.locator('#file-sidebar-toggle');
+        if (await files.getAttribute('aria-expanded') === 'false') await files.tap();
         assert.equal(await button(page, '退出登录').count(), 0);
         await button(page, '设置').tap();
         await button(page, '退出登录').waitFor();
@@ -113,6 +122,27 @@ test('browser sign-in on mobile; remembered login and single-article sharing wit
     assert.equal(await username.inputValue(), '');
     assert.ok(!(await remember.isChecked()));
     assert.deepEqual(errors, []);
+});
+
+test('a failed library bundle load offers a retry without losing the signed-in document', { timeout: 20000 }, async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'md-view-library-bundle-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    await fs.writeFile(path.join(root, 'guide.md'), '# Startup document');
+    const { config, url } = await startLibrary(t, root);
+    const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const bundle = '**/_viewer/App-*.js';
+    await page.route(bundle, route => route.abort());
+    await page.goto(`${url}/#file/guide.md`);
+    await page.locator('input[name="username"]').fill(config.username);
+    await page.locator('input[name="password"]').fill(config.password);
+    await page.locator('.login-submit').click();
+    await page.locator('.startup-error [role="alert"]').waitFor();
+    await page.unroute(bundle);
+    await page.locator('.startup-error .retry-button').click();
+    await title(page, 'Startup document').waitFor();
+    assert.equal(new URL(page.url()).hash, '#file/guide.md');
 });
 
 test('desktop Settings groups the Recycle bin and sign-out for signed-in editors', { timeout: 20000 }, async t => {

@@ -1,6 +1,10 @@
+import { documentHash, editHref, isEditPath, readDocumentLocation, readHash } from '../../../src/viewer-routes.mjs';
+
+export { documentHash, readHash };
 export const SESSION_KEY = 'markdown-view.tabs.v1';
 export const SIDEBAR_KEY = 'markdown-view.sidebar-collapsed.v1';
 export const MOBILE_QUERY = '(max-width: 768px), (max-height: 768px) and (pointer: coarse)';
+const legacyEditingKey = 'markdown-view.editing-document.v1';
 
 export const fileName = path => path.split('/').at(-1);
 export const itemLabel = (text, key, name) => text[key].replace('{name}', () => name);
@@ -10,24 +14,6 @@ export const readStorage = (key, storage = () => localStorage) => {
 export const writeStorage = (key, value, storage = () => localStorage) => {
     try { storage().setItem(key, value); } catch { /* Private or disabled storage is optional. */ }
 };
-
-const decode = value => {
-    try { return decodeURIComponent(value); } catch { return value; }
-};
-export function readHash(hash) {
-    const value = hash.slice(1);
-    if (!value.startsWith('file/')) return { path: decode(value), anchor: null };
-    const index = value.indexOf('#', 5);
-    return index < 0 ? { path: decode(value.slice(5)), anchor: null }
-        : { path: decode(value.slice(5, index)), anchor: decode(value.slice(index + 1)) };
-}
-export function documentHash(path, anchor = null) {
-    if (!path) return '#';
-    return `#file/${encodeURIComponent(path)}${anchor === null ? '' : `#${encodeURIComponent(anchor)}`}`;
-}
-export function shareHref(path, anchor = null) {
-    return `/share?${new URLSearchParams({ path })}${anchor === null ? '' : `#${encodeURIComponent(anchor)}`}`;
-}
 
 export function restoreSession(serialized) {
     const tabs = new Map();
@@ -67,7 +53,9 @@ function openLiveEvents(browser, path, onRevision) {
     };
 }
 
-export function createReader(browser = window, request = fetch) {
+const locationHref = ({ pathname = '/', search = '', hash = '' }) => `${pathname}${search}${hash}`;
+
+export function createReader(browser = window, request = fetch, navigateURL) {
     const pageStorage = () => browser.sessionStorage;
     const sharedStorage = () => browser.localStorage;
     // A reload restores this page first. New pages can still resume the last-used session.
@@ -78,11 +66,18 @@ export function createReader(browser = window, request = fetch) {
     const page = browser.document;
     let live;
     let suspended = false;
-    let current = browser.location.hash ? readHash(browser.location.hash) : { path, anchor: null };
+    let current = browser.location.hash || isEditPath(browser.location.pathname)
+        ? readDocumentLocation(browser.location) : { path, anchor: null, editing: false };
+    const legacyEdit = readStorage(legacyEditingKey, pageStorage);
+    const migrateEdit = Boolean(legacyEdit && legacyEdit === current.path && !current.editing);
+    if (legacyEdit) writeStorage(legacyEditingKey, '', pageStorage);
+    if (migrateEdit) current.editing = true;
     let snapshot;
     let timer;
     let capture;
     let treeFiles;
+    let protectsDraft;
+    let guardChange;
 
     const update = () => {
         snapshot = { ...current, tabs: [...tabs.values()], active: tabs.get(current.path) };
@@ -194,27 +189,60 @@ export function createReader(browser = window, request = fetch) {
         else syncLive(true);
     }
     function navigate(path = '', anchor = null, replace = false) {
+        if (path !== current.path && guardChange && !guardChange(() => navigateTo(path, anchor, replace))) return;
+        navigateTo(path, anchor, replace, path === current.path && current.editing);
+    }
+    function writeRoute({ path, anchor, editing }, replace) {
+        const { pathname, hash } = browser.location;
+        const onEditorPath = isEditPath(pathname);
+        if (!path && !hash && !onEditorPath) return;
+        const destination = editing && path ? editHref(path, anchor)
+            : `${onEditorPath ? '/' : ''}${documentHash(path, anchor)}`;
+        if (destination === (destination.startsWith('#') ? hash : locationHref(browser.location))) return;
+        if (navigateURL) navigateURL(destination, replace);
+        else browser.history[replace ? 'replaceState' : 'pushState'](null, '', destination);
+    }
+    function navigateTo(path = '', anchor = null, replace = false, editing = false) {
         capture?.();
-        const hash = documentHash(path, anchor);
-        if (browser.location.hash !== hash && (path || browser.location.hash)) {
-            browser.history[replace ? 'replaceState' : 'pushState'](null, '', hash);
-        }
-        if (current.path === path && current.anchor === anchor) return;
-        current = { path, anchor };
+        writeRoute({ path, anchor, editing }, replace);
+        if (current.path === path && current.anchor === anchor && current.editing === editing) return;
+        current = { path, anchor, editing };
         ensureActive();
     }
-    function syncHash() {
-        const next = readHash(browser.location.hash);
-        if (next.path === current.path && next.anchor === current.anchor) return;
-        capture?.();
-        current = next;
-        ensureActive();
+    function setEditing(editing) {
+        if (current.path && current.editing !== editing) navigateTo(current.path, current.anchor, true, editing);
+    }
+    function syncLocation() {
+        const href = locationHref(browser.location);
+        const next = readDocumentLocation(browser.location);
+        const legacyEditUrl = next.editing && !isEditPath(browser.location.pathname);
+        const needsGuard = next.path !== current.path || next.editing !== current.editing;
+        if (!needsGuard && next.anchor === current.anchor) {
+            if (legacyEditUrl) writeRoute(next, true);
+            return;
+        }
+        const proceed = () => {
+            if (locationHref(browser.location) !== href) return;
+            capture?.();
+            current = next;
+            if (legacyEditUrl) writeRoute(next, true);
+            ensureActive();
+        };
+        const cancel = () => {
+            if (locationHref(browser.location) === href) writeRoute(current, true);
+        };
+        if (!needsGuard || !guardChange || guardChange(proceed, cancel)) proceed();
     }
     function remove(tab) {
         tabs.delete(tab.path);
         tab.controller?.abort();
     }
     function closeTabs(paths, fallback, replace = false) {
+        const closing = [...paths];
+        if (closing.includes(current.path) && guardChange && !guardChange(() => removeTabs(closing, fallback, replace))) return;
+        removeTabs(closing, fallback, replace);
+    }
+    function removeTabs(paths, fallback, replace) {
         let changed = false;
         for (const path of paths) {
             const tab = tabs.get(path);
@@ -224,7 +252,7 @@ export function createReader(browser = window, request = fetch) {
         }
         if (!changed) return;
         if ((current.path && !tabs.has(current.path)) || (!tabs.size && current.anchor !== null)) {
-            navigate(tabs.has(fallback) ? fallback : [...tabs.keys()].at(-1), null, replace);
+            navigateTo(tabs.has(fallback) ? fallback : [...tabs.keys()].at(-1), null, replace);
         }
         else update();
     }
@@ -253,7 +281,7 @@ export function createReader(browser = window, request = fetch) {
         const previous = treeFiles;
         treeFiles = files;
         // On startup, clean up stale restored tabs. Later, only close paths that disappeared from the tree.
-        const removed = [...tabs.keys()].filter(path => !files.has(path) && (!previous || previous.has(path)));
+        const removed = [...tabs.keys()].filter(path => !protectsDraft?.(path) && !files.has(path) && (!previous || previous.has(path)));
         closeTabs(removed, undefined, true);
     };
     function applyMutation(action, previous, result) {
@@ -270,7 +298,9 @@ export function createReader(browser = window, request = fetch) {
                 if (path !== tab.path) tab.controller?.abort();
                 if (path) tabs.set(path, path === tab.path ? tab : { path, status: 'idle', scrollTop: tab.scrollTop });
             }
-            if (affected(current.path)) navigate(remap(current.path) || [...tabs.keys()].at(-1), deleted ? null : current.anchor, true);
+            if (affected(current.path)) {
+                navigateTo(remap(current.path) || [...tabs.keys()].at(-1), deleted ? null : current.anchor, true, !deleted && current.editing);
+            }
             else update();
         } else if (action === 'create' && result.type === 'file') navigate(result.path);
         return remap;
@@ -280,8 +310,9 @@ export function createReader(browser = window, request = fetch) {
     const onPageHide = () => { suspended = true; stopLive(); persist(); };
     const onPageShow = () => { suspended = false; syncLive(true); };
     browser.history.scrollRestoration = 'manual';
-    if (!browser.location.hash && current.path) browser.history.replaceState(null, '', documentHash(current.path));
-    browser.addEventListener('hashchange', syncHash);
+    if (!isEditPath(browser.location.pathname) && (current.editing || (!browser.location.hash && current.path))) writeRoute(current, true);
+    browser.addEventListener('hashchange', syncLocation);
+    browser.addEventListener('popstate', syncLocation);
     browser.addEventListener('beforeunload', persist);
     browser.addEventListener('pagehide', onPageHide);
     browser.addEventListener('pageshow', onPageShow);
@@ -294,13 +325,30 @@ export function createReader(browser = window, request = fetch) {
         snapshot: () => snapshot,
         subscribeContent(listener) { contentListeners.add(listener); return () => contentListeners.delete(listener); },
         contentSnapshot: () => tabs.get(current.path)?.html,
-        navigate, select, close, closeAll, closeRelated, reorder, reconcile, applyMutation,
+        acceptSavedContent(path, html) {
+            const tab = tabs.get(path);
+            if (!tab || tab.status !== 'ready') return;
+            if (live?.tab === tab) stopLive();
+            if (tab.html !== html) {
+                tab.html = html;
+                if (current.path === path) contentListeners.forEach(listener => listener());
+            }
+            if (current.path === path) syncLive(true);
+        },
+        navigate, setEditing, syncLocation, select, close, closeAll, closeRelated, reorder, reconcile, applyMutation,
+        refreshActive() {
+            if (live?.controller && live.pending === undefined) live.pending = null;
+            syncLive(true);
+        },
+        protectDraftTabs(check) { protectsDraft = check; return () => { if (protectsDraft === check) protectsDraft = undefined; }; },
+        guardDocumentChange(check) { guardChange = check; return () => { if (guardChange === check) guardChange = undefined; }; },
         retry(tab) { if (tabs.get(tab.path) === tab && tab.status === 'error') load(tab); },
         captureScroll(fn) { capture = fn; return () => { if (capture === fn) capture = undefined; }; },
         saveScroll(tab, top) { if (tab.scrollTop !== top) { tab.scrollTop = top; timer ??= browser.setTimeout(persist, 150); } },
         dispose() {
             persist();
-            browser.removeEventListener('hashchange', syncHash);
+            browser.removeEventListener('hashchange', syncLocation);
+            browser.removeEventListener('popstate', syncLocation);
             browser.removeEventListener('beforeunload', persist);
             browser.removeEventListener('pagehide', onPageHide);
             browser.removeEventListener('pageshow', onPageShow);

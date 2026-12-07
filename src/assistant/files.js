@@ -68,8 +68,8 @@ async function readLimited(file, max, code) {
     } finally { await handle.close(); }
 }
 
-async function readDocument(file) {
-    const bytes = await readLimited(file, MAX_DOCUMENT, 'documentTooLarge');
+async function readDocument(file, max = MAX_DOCUMENT) {
+    const bytes = await readLimited(file, max, 'documentTooLarge');
     let source;
     try { source = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
     catch { fail(415, 'invalidMarkdown'); }
